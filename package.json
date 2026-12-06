@@ -1,5 +1,5 @@
 {
-  "name": "@codyklimkofski/godot-mcp",
+  "name": "@codyklim/godot-mcp",
   "version": "0.1.0",
   "description": "Zero-setup Godot 4.x MCP server for scene authoring, cached API docs, diagnostics, and deterministic game playtesting.",
   "license": "MIT",

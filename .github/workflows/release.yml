@@ -55,7 +55,7 @@ jobs:
       - name: Compute npm tarball SHA-256 for Homebrew
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          TARBALL_URL="https://registry.npmjs.org/@codyklimkofski/godot-mcp/-/godot-mcp-${VERSION}.tgz"
+          TARBALL_URL="https://registry.npmjs.org/@codyklim/godot-mcp/-/godot-mcp-${VERSION}.tgz"
           for i in 1 2 3 4 5; do
             if curl -fsSL -o /tmp/godot-mcp.tgz "$TARBALL_URL"; then
               break

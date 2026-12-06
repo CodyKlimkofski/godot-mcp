@@ -11,7 +11,7 @@ Zero-setup Godot 4.x MCP server for scene authoring, cached ClassDB docs, headle
 ### `npx` (recommended)
 
 ```bash
-npx -y @codyklimkofski/godot-mcp --version
+npx -y @codyklim/godot-mcp --version
 ```
 
 ### Homebrew (macOS / Linux)
@@ -36,7 +36,7 @@ Pass `--project <path>` if you want a default project directory instead of relyi
 ### Claude Code
 
 ```bash
-claude mcp add godot-mcp -- npx -y @codyklimkofski/godot-mcp
+claude mcp add godot-mcp -- npx -y @codyklim/godot-mcp
 ```
 
 Or in `.mcp.json`:
@@ -46,7 +46,7 @@ Or in `.mcp.json`:
   "mcpServers": {
     "godot-mcp": {
       "command": "npx",
-      "args": ["-y", "@codyklimkofski/godot-mcp"]
+      "args": ["-y", "@codyklim/godot-mcp"]
     }
   }
 }
@@ -59,7 +59,7 @@ Or in `.mcp.json`:
   "mcpServers": {
     "godot-mcp": {
       "command": "npx",
-      "args": ["-y", "@codyklimkofski/godot-mcp", "--project", "/path/to/godot-project"]
+      "args": ["-y", "@codyklim/godot-mcp", "--project", "/path/to/godot-project"]
     }
   }
 }
@@ -72,7 +72,7 @@ Or in `.mcp.json`:
   "mcpServers": {
     "godot-mcp": {
       "command": "npx",
-      "args": ["-y", "@codyklimkofski/godot-mcp", "--godot-path", "/Applications/Godot.app/Contents/MacOS/Godot"]
+      "args": ["-y", "@codyklim/godot-mcp", "--godot-path", "/Applications/Godot.app/Contents/MacOS/Godot"]
     }
   }
 }
@@ -83,7 +83,7 @@ Or in `.mcp.json`:
 ```toml
 [mcp_servers.godot-mcp]
 command = "npx"
-args = ["-y", "@codyklimkofski/godot-mcp"]
+args = ["-y", "@codyklim/godot-mcp"]
 ```
 
 ## How It Works
