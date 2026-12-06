@@ -1,7 +1,31 @@
 {
-  "name": "godot-mcp",
+  "name": "@codyklimkofski/godot-mcp",
   "version": "0.1.0",
   "description": "Zero-setup Godot 4.x MCP server for scene authoring, cached API docs, diagnostics, and deterministic game playtesting.",
+  "license": "MIT",
+  "author": "Cody Klimkofski",
+  "homepage": "https://github.com/CodyKlimkofski/godot-mcp#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/CodyKlimkofski/godot-mcp.git"
+  },
+  "bugs": {
+    "url": "https://github.com/CodyKlimkofski/godot-mcp/issues"
+  },
+  "keywords": [
+    "mcp",
+    "mcp-server",
+    "model-context-protocol",
+    "godot",
+    "godot4",
+    "godot-engine",
+    "gamedev",
+    "ai",
+    "playtesting"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
   "type": "module",
   "bin": {
     "godot-mcp": "./dist/cli.js"

@@ -20,7 +20,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
-          registry-url: "https://registry.npmjs.org"
           cache: "npm"
 
       - name: Install xvfb and Godot 4
@@ -45,13 +44,18 @@ jobs:
 
       - name: Publish to npm
         env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --access public
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          # Use NPM_TOKEN when configured; otherwise use npm OIDC Trusted Publishing via id-token.
+          if [ -n "${NPM_TOKEN:-}" ]; then
+            printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" >> ~/.npmrc
+          fi
+          npm publish --access public
 
       - name: Compute npm tarball SHA-256 for Homebrew
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
-          TARBALL_URL="https://registry.npmjs.org/godot-mcp/-/godot-mcp-${VERSION}.tgz"
+          TARBALL_URL="https://registry.npmjs.org/@codyklimkofski/godot-mcp/-/godot-mcp-${VERSION}.tgz"
           for i in 1 2 3 4 5; do
             if curl -fsSL -o /tmp/godot-mcp.tgz "$TARBALL_URL"; then
               break
