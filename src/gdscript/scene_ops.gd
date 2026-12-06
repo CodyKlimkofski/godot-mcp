@@ -147,65 +147,139 @@ func _find_property_info(obj: Object, prop_name: String) -> Dictionary:
 	return {}
 
 
+func _is_num(val: Variant) -> bool:
+	var t := typeof(val)
+	return t == TYPE_INT or t == TYPE_FLOAT
+
+
+func _result_or_error(coerced: Variant, type_label: String, raw: Variant) -> Dictionary:
+	if coerced == null:
+		return {"ok": false, "error": "Invalid " + type_label + " value: " + str(raw)}
+	return {"ok": true, "value": coerced}
+
+
 func _coerce_vector2(val: Variant, as_int: bool) -> Variant:
+	var t := typeof(val)
+	if t == TYPE_VECTOR2 or t == TYPE_VECTOR2I:
+		return Vector2i(val) if as_int else Vector2(val)
 	var x := 0.0
 	var y := 0.0
-	if typeof(val) == TYPE_DICTIONARY:
+	if t == TYPE_DICTIONARY:
 		var d: Dictionary = val
-		x = float(d.get("x", 0.0))
-		y = float(d.get("y", 0.0))
-	elif typeof(val) == TYPE_ARRAY and val.size() >= 2:
+		if not d.has("x") or not d.has("y") or not _is_num(d["x"]) or not _is_num(d["y"]):
+			return null
+		x = float(d["x"])
+		y = float(d["y"])
+	elif t == TYPE_ARRAY and val.size() == 2 and _is_num(val[0]) and _is_num(val[1]):
 		x = float(val[0])
 		y = float(val[1])
 	else:
-		return val
+		return null
 	return Vector2i(int(round(x)), int(round(y))) if as_int else Vector2(x, y)
 
 
 func _coerce_vector3(val: Variant, as_int: bool) -> Variant:
+	var t := typeof(val)
+	if t == TYPE_VECTOR3 or t == TYPE_VECTOR3I:
+		return Vector3i(val) if as_int else Vector3(val)
 	var x := 0.0
 	var y := 0.0
 	var z := 0.0
-	if typeof(val) == TYPE_DICTIONARY:
+	if t == TYPE_DICTIONARY:
 		var d: Dictionary = val
-		x = float(d.get("x", 0.0))
-		y = float(d.get("y", 0.0))
-		z = float(d.get("z", 0.0))
-	elif typeof(val) == TYPE_ARRAY and val.size() >= 3:
+		if not d.has("x") or not d.has("y") or not d.has("z") or not _is_num(d["x"]) or not _is_num(d["y"]) or not _is_num(d["z"]):
+			return null
+		x = float(d["x"])
+		y = float(d["y"])
+		z = float(d["z"])
+	elif t == TYPE_ARRAY and val.size() == 3 and _is_num(val[0]) and _is_num(val[1]) and _is_num(val[2]):
 		x = float(val[0])
 		y = float(val[1])
 		z = float(val[2])
 	else:
-		return val
+		return null
 	return Vector3i(int(round(x)), int(round(y)), int(round(z))) if as_int else Vector3(x, y, z)
 
 
+func _coerce_vector4(val: Variant, as_int: bool) -> Variant:
+	var t := typeof(val)
+	if t == TYPE_VECTOR4 or t == TYPE_VECTOR4I:
+		return Vector4i(val) if as_int else Vector4(val)
+	var x := 0.0
+	var y := 0.0
+	var z := 0.0
+	var w := 0.0
+	if t == TYPE_DICTIONARY:
+		var d: Dictionary = val
+		if not d.has("x") or not d.has("y") or not d.has("z") or not d.has("w"):
+			return null
+		if not _is_num(d["x"]) or not _is_num(d["y"]) or not _is_num(d["z"]) or not _is_num(d["w"]):
+			return null
+		x = float(d["x"])
+		y = float(d["y"])
+		z = float(d["z"])
+		w = float(d["w"])
+	elif t == TYPE_ARRAY and val.size() == 4 and _is_num(val[0]) and _is_num(val[1]) and _is_num(val[2]) and _is_num(val[3]):
+		x = float(val[0])
+		y = float(val[1])
+		z = float(val[2])
+		w = float(val[3])
+	else:
+		return null
+	return Vector4i(int(round(x)), int(round(y)), int(round(z)), int(round(w))) if as_int else Vector4(x, y, z, w)
+
+
+func _coerce_quaternion(val: Variant) -> Variant:
+	if typeof(val) == TYPE_QUATERNION:
+		return val
+	var v4: Variant = _coerce_vector4(val, false)
+	if v4 == null:
+		return null
+	var qv: Vector4 = v4
+	return Quaternion(qv.x, qv.y, qv.z, qv.w)
+
+
 func _coerce_rect2(val: Variant, as_int: bool) -> Variant:
+	var t := typeof(val)
+	if t == TYPE_RECT2 or t == TYPE_RECT2I:
+		return Rect2i(val) if as_int else Rect2(val)
 	var x := 0.0
 	var y := 0.0
 	var w := 0.0
 	var h := 0.0
-	if typeof(val) == TYPE_DICTIONARY:
+	if t == TYPE_DICTIONARY:
 		var d: Dictionary = val
 		if d.has("position") and d.has("size"):
-			var pos: Vector2 = _coerce_vector2(d["position"], false)
-			var sz: Vector2 = _coerce_vector2(d["size"], false)
-			x = pos.x
-			y = pos.y
-			w = sz.x
-			h = sz.y
+			var pos: Variant = _coerce_vector2(d["position"], false)
+			var sz: Variant = _coerce_vector2(d["size"], false)
+			if pos == null or sz == null:
+				return null
+			var p2: Vector2 = pos
+			var s2: Vector2 = sz
+			x = p2.x
+			y = p2.y
+			w = s2.x
+			h = s2.y
 		else:
-			x = float(d.get("x", 0.0))
-			y = float(d.get("y", 0.0))
-			w = float(d.get("w", d.get("width", 0.0)))
-			h = float(d.get("h", d.get("height", 0.0)))
-	elif typeof(val) == TYPE_ARRAY and val.size() >= 4:
+			if not d.has("x") or not d.has("y") or not (d.has("w") or d.has("width")) or not (d.has("h") or d.has("height")):
+				return null
+			var xv: Variant = d["x"]
+			var yv: Variant = d["y"]
+			var wv: Variant = d.get("w", d.get("width"))
+			var hv: Variant = d.get("h", d.get("height"))
+			if not _is_num(xv) or not _is_num(yv) or not _is_num(wv) or not _is_num(hv):
+				return null
+			x = float(xv)
+			y = float(yv)
+			w = float(wv)
+			h = float(hv)
+	elif t == TYPE_ARRAY and val.size() == 4 and _is_num(val[0]) and _is_num(val[1]) and _is_num(val[2]) and _is_num(val[3]):
 		x = float(val[0])
 		y = float(val[1])
 		w = float(val[2])
 		h = float(val[3])
 	else:
-		return val
+		return null
 	return Rect2i(int(round(x)), int(round(y)), int(round(w)), int(round(h))) if as_int else Rect2(x, y, w, h)
 
 
@@ -221,26 +295,76 @@ func _coerce_color(val: Variant) -> Variant:
 		return null if parsed == sentinel else parsed
 	if typeof(val) == TYPE_DICTIONARY:
 		var d: Dictionary = val
-		return Color(float(d.get("r", 0.0)), float(d.get("g", 0.0)), float(d.get("b", 0.0)), float(d.get("a", 1.0)))
-	if typeof(val) == TYPE_ARRAY and val.size() >= 3:
-		var a := float(val[3]) if val.size() >= 4 else 1.0
+		if not d.has("r") or not d.has("g") or not d.has("b"):
+			return null
+		var av: Variant = d.get("a", 1.0)
+		if not _is_num(d["r"]) or not _is_num(d["g"]) or not _is_num(d["b"]) or not _is_num(av):
+			return null
+		return Color(float(d["r"]), float(d["g"]), float(d["b"]), float(av))
+	if typeof(val) == TYPE_ARRAY and (val.size() == 3 or val.size() == 4):
+		if not _is_num(val[0]) or not _is_num(val[1]) or not _is_num(val[2]):
+			return null
+		var a := 1.0
+		if val.size() == 4:
+			if not _is_num(val[3]):
+				return null
+			a = float(val[3])
 		return Color(float(val[0]), float(val[1]), float(val[2]), a)
 	return null
 
 
 func _coerce_basis(val: Variant) -> Variant:
-	if typeof(val) != TYPE_DICTIONARY:
+	if typeof(val) == TYPE_BASIS:
 		return val
+	if typeof(val) != TYPE_DICTIONARY:
+		return null
 	var d: Dictionary = val
-	var bx: Vector3 = _coerce_vector3(d.get("x", Vector3.RIGHT), false) if typeof(d.get("x")) == TYPE_DICTIONARY else Vector3.RIGHT
-	var by: Vector3 = _coerce_vector3(d.get("y", Vector3.UP), false) if typeof(d.get("y")) == TYPE_DICTIONARY else Vector3.UP
-	var bz: Vector3 = _coerce_vector3(d.get("z", Vector3.BACK), false) if typeof(d.get("z")) == TYPE_DICTIONARY else Vector3.BACK
-	return Basis(bx, by, bz)
+	if not d.has("x") or not d.has("y") or not d.has("z"):
+		return null
+	var bx: Variant = _coerce_vector3(d["x"], false)
+	var by: Variant = _coerce_vector3(d["y"], false)
+	var bz: Variant = _coerce_vector3(d["z"], false)
+	if bx == null or by == null or bz == null:
+		return null
+	return Basis(bx as Vector3, by as Vector3, bz as Vector3)
+
+
+func _coerce_transform2d(val: Variant) -> Variant:
+	if typeof(val) == TYPE_TRANSFORM2D:
+		return val
+	if typeof(val) != TYPE_DICTIONARY:
+		return null
+	var d: Dictionary = val
+	if not d.has("x") and not d.has("y") and not d.has("origin"):
+		return null
+	var tx: Variant = _coerce_vector2(d["x"], false) if d.has("x") else Vector2.RIGHT
+	var ty: Variant = _coerce_vector2(d["y"], false) if d.has("y") else Vector2.DOWN
+	var orig: Variant = _coerce_vector2(d["origin"], false) if d.has("origin") else Vector2.ZERO
+	if tx == null or ty == null or orig == null:
+		return null
+	return Transform2D(tx as Vector2, ty as Vector2, orig as Vector2)
+
+
+func _coerce_transform3d(val: Variant) -> Variant:
+	if typeof(val) == TYPE_TRANSFORM3D:
+		return val
+	if typeof(val) != TYPE_DICTIONARY:
+		return null
+	var d: Dictionary = val
+	if not d.has("basis") and not d.has("origin"):
+		return null
+	var b: Variant = _coerce_basis(d["basis"]) if d.has("basis") else Basis.IDENTITY
+	var orig: Variant = _coerce_vector3(d["origin"], false) if d.has("origin") else Vector3.ZERO
+	if b == null or orig == null:
+		return null
+	return Transform3D(b as Basis, orig as Vector3)
 
 
 func _coerce_for_type(val: Variant, target_type: int, prop_info: Dictionary = {}) -> Dictionary:
 	if val == null:
-		return {"ok": true, "value": null}
+		if target_type == TYPE_NIL or target_type == TYPE_OBJECT:
+			return {"ok": true, "value": null}
+		return {"ok": false, "error": "Null value not allowed for non-object property"}
 
 	if target_type == TYPE_NIL:
 		# Untyped GDScript property or setting: infer common Godot structs from JSON shape.
@@ -257,20 +381,24 @@ func _coerce_for_type(val: Variant, target_type: int, prop_info: Dictionary = {}
 				return {"ok": true, "value": Color.html(s)}
 		elif typeof(val) == TYPE_DICTIONARY:
 			var d: Dictionary = val
-			if d.has("x") and d.has("y") and d.has("w") and d.has("h") and d.size() == 4:
-				return {"ok": true, "value": _coerce_rect2(d, false)}
+			if d.has("x") and d.has("y") and (d.has("w") or d.has("width")) and (d.has("h") or d.has("height")) and d.size() == 4:
+				return _result_or_error(_coerce_rect2(d, false), "Rect2", val)
 			if d.has("x") and d.has("y") and d.has("z") and d.size() == 3:
-				return {"ok": true, "value": _coerce_vector3(d, false)}
+				return _result_or_error(_coerce_vector3(d, false), "Vector3", val)
 			if d.has("x") and d.has("y") and d.size() == 2:
-				return {"ok": true, "value": _coerce_vector2(d, false)}
+				return _result_or_error(_coerce_vector2(d, false), "Vector2", val)
 			if d.has("r") and d.has("g") and d.has("b") and (d.size() == 3 or (d.has("a") and d.size() == 4)):
-				return {"ok": true, "value": _coerce_color(d)}
+				return _result_or_error(_coerce_color(d), "Color", val)
 		return {"ok": true, "value": val}
 
 	match target_type:
 		TYPE_BOOL:
-			return {"ok": true, "value": bool(val)}
+			if typeof(val) == TYPE_BOOL:
+				return {"ok": true, "value": val}
+			return {"ok": false, "error": "Invalid bool value: " + str(val)}
 		TYPE_INT:
+			if _is_num(val):
+				return {"ok": true, "value": int(val)}
 			if typeof(val) == TYPE_STRING:
 				var s := str(val).strip_edges()
 				if s.is_valid_int():
@@ -283,9 +411,13 @@ func _coerce_for_type(val: Variant, target_type: int, prop_info: Dictionary = {}
 						var label := parts[0].strip_edges()
 						if label == s:
 							return {"ok": true, "value": int(parts[1].strip_edges()) if parts.size() > 1 else i}
-			return {"ok": true, "value": int(val)}
+			return {"ok": false, "error": "Invalid int value: " + str(val)}
 		TYPE_FLOAT:
-			return {"ok": true, "value": float(val)}
+			if _is_num(val):
+				return {"ok": true, "value": float(val)}
+			if typeof(val) == TYPE_STRING and str(val).strip_edges().is_valid_float():
+				return {"ok": true, "value": str(val).strip_edges().to_float()}
+			return {"ok": false, "error": "Invalid float value: " + str(val)}
 		TYPE_STRING:
 			return {"ok": true, "value": str(val)}
 		TYPE_STRING_NAME:
@@ -293,82 +425,66 @@ func _coerce_for_type(val: Variant, target_type: int, prop_info: Dictionary = {}
 		TYPE_NODE_PATH:
 			return {"ok": true, "value": NodePath(str(val))}
 		TYPE_VECTOR2:
-			return {"ok": true, "value": _coerce_vector2(val, false)}
+			return _result_or_error(_coerce_vector2(val, false), "Vector2", val)
 		TYPE_VECTOR2I:
-			return {"ok": true, "value": _coerce_vector2(val, true)}
+			return _result_or_error(_coerce_vector2(val, true), "Vector2i", val)
 		TYPE_VECTOR3:
-			return {"ok": true, "value": _coerce_vector3(val, false)}
+			return _result_or_error(_coerce_vector3(val, false), "Vector3", val)
 		TYPE_VECTOR3I:
-			return {"ok": true, "value": _coerce_vector3(val, true)}
+			return _result_or_error(_coerce_vector3(val, true), "Vector3i", val)
 		TYPE_VECTOR4:
-			if typeof(val) == TYPE_DICTIONARY:
-				var d: Dictionary = val
-				return {"ok": true, "value": Vector4(float(d.get("x", 0)), float(d.get("y", 0)), float(d.get("z", 0)), float(d.get("w", 0)))}
-			return {"ok": true, "value": val}
+			return _result_or_error(_coerce_vector4(val, false), "Vector4", val)
 		TYPE_VECTOR4I:
-			if typeof(val) == TYPE_DICTIONARY:
-				var d: Dictionary = val
-				return {"ok": true, "value": Vector4i(int(d.get("x", 0)), int(d.get("y", 0)), int(d.get("z", 0)), int(d.get("w", 0)))}
-			return {"ok": true, "value": val}
+			return _result_or_error(_coerce_vector4(val, true), "Vector4i", val)
 		TYPE_QUATERNION:
-			if typeof(val) == TYPE_DICTIONARY:
-				var d: Dictionary = val
-				return {"ok": true, "value": Quaternion(float(d.get("x", 0)), float(d.get("y", 0)), float(d.get("z", 0)), float(d.get("w", 1)))}
-			return {"ok": true, "value": val}
+			return _result_or_error(_coerce_quaternion(val), "Quaternion", val)
 		TYPE_RECT2:
-			return {"ok": true, "value": _coerce_rect2(val, false)}
+			return _result_or_error(_coerce_rect2(val, false), "Rect2", val)
 		TYPE_RECT2I:
-			return {"ok": true, "value": _coerce_rect2(val, true)}
+			return _result_or_error(_coerce_rect2(val, true), "Rect2i", val)
 		TYPE_COLOR:
-			var c: Variant = _coerce_color(val)
-			if c == null:
-				return {"ok": false, "error": "Invalid Color value: " + str(val)}
-			return {"ok": true, "value": c}
+			return _result_or_error(_coerce_color(val), "Color", val)
 		TYPE_TRANSFORM2D:
-			if typeof(val) == TYPE_DICTIONARY:
-				var d: Dictionary = val
-				var tx: Vector2 = _coerce_vector2(d.get("x", {"x": 1, "y": 0}), false)
-				var ty: Vector2 = _coerce_vector2(d.get("y", {"x": 0, "y": 1}), false)
-				var orig: Vector2 = _coerce_vector2(d.get("origin", {"x": 0, "y": 0}), false)
-				return {"ok": true, "value": Transform2D(tx, ty, orig)}
-			return {"ok": true, "value": val}
+			return _result_or_error(_coerce_transform2d(val), "Transform2D", val)
 		TYPE_BASIS:
-			return {"ok": true, "value": _coerce_basis(val)}
+			return _result_or_error(_coerce_basis(val), "Basis", val)
 		TYPE_TRANSFORM3D:
-			if typeof(val) == TYPE_DICTIONARY:
-				var d: Dictionary = val
-				var b: Basis = _coerce_basis(d.get("basis", {})) if d.has("basis") else Basis.IDENTITY
-				var orig: Vector3 = _coerce_vector3(d.get("origin", {"x": 0, "y": 0, "z": 0}), false)
-				return {"ok": true, "value": Transform3D(b, orig)}
-			return {"ok": true, "value": val}
+			return _result_or_error(_coerce_transform3d(val), "Transform3D", val)
 		TYPE_PACKED_STRING_ARRAY:
-			if typeof(val) == TYPE_ARRAY:
-				var arr := PackedStringArray()
-				for item in val:
-					arr.append(str(item))
-				return {"ok": true, "value": arr}
-			return {"ok": true, "value": val}
+			if typeof(val) != TYPE_ARRAY:
+				return {"ok": false, "error": "Invalid PackedStringArray value: " + str(val)}
+			var arr := PackedStringArray()
+			for item in val:
+				arr.append(str(item))
+			return {"ok": true, "value": arr}
 		TYPE_PACKED_INT32_ARRAY:
-			if typeof(val) == TYPE_ARRAY:
-				var arr := PackedInt32Array()
-				for item in val:
-					arr.append(int(item))
-				return {"ok": true, "value": arr}
-			return {"ok": true, "value": val}
+			if typeof(val) != TYPE_ARRAY:
+				return {"ok": false, "error": "Invalid PackedInt32Array value: " + str(val)}
+			var arr := PackedInt32Array()
+			for item in val:
+				if not _is_num(item):
+					return {"ok": false, "error": "Invalid int element in PackedInt32Array: " + str(item)}
+				arr.append(int(item))
+			return {"ok": true, "value": arr}
 		TYPE_PACKED_FLOAT32_ARRAY:
-			if typeof(val) == TYPE_ARRAY:
-				var arr := PackedFloat32Array()
-				for item in val:
-					arr.append(float(item))
-				return {"ok": true, "value": arr}
-			return {"ok": true, "value": val}
+			if typeof(val) != TYPE_ARRAY:
+				return {"ok": false, "error": "Invalid PackedFloat32Array value: " + str(val)}
+			var arr := PackedFloat32Array()
+			for item in val:
+				if not _is_num(item):
+					return {"ok": false, "error": "Invalid float element in PackedFloat32Array: " + str(item)}
+				arr.append(float(item))
+			return {"ok": true, "value": arr}
 		TYPE_PACKED_VECTOR2_ARRAY:
-			if typeof(val) == TYPE_ARRAY:
-				var arr := PackedVector2Array()
-				for item in val:
-					arr.append(_coerce_vector2(item, false))
-				return {"ok": true, "value": arr}
-			return {"ok": true, "value": val}
+			if typeof(val) != TYPE_ARRAY:
+				return {"ok": false, "error": "Invalid PackedVector2Array value: " + str(val)}
+			var arr := PackedVector2Array()
+			for item in val:
+				var coerced_v2: Variant = _coerce_vector2(item, false)
+				if coerced_v2 == null:
+					return {"ok": false, "error": "Invalid Vector2 element in PackedVector2Array: " + str(item)}
+				arr.append(coerced_v2 as Vector2)
+			return {"ok": true, "value": arr}
 		TYPE_OBJECT:
 			if typeof(val) == TYPE_STRING:
 				var s := str(val).strip_edges()
@@ -380,7 +496,7 @@ func _coerce_for_type(val: Variant, target_type: int, prop_info: Dictionary = {}
 				if loaded == null:
 					return {"ok": false, "error": "Failed to load resource: " + s}
 				return {"ok": true, "value": loaded}
-			return {"ok": true, "value": val}
+			return {"ok": false, "error": "Object property requires res:// or uid:// string path, got: " + str(val)}
 		_:
 			return {"ok": true, "value": val}
 
@@ -899,6 +1015,10 @@ func _op_patch_scene(req: Dictionary) -> Dictionary:
 					else:
 						step_err = "shapeType must extend Shape2D or Shape3D: " + shape_type
 
+					var effective_name := col_name if not col_name.is_empty() else col_type
+					if step_err.is_empty() and parent.get_node_or_null(NodePath(effective_name)) != null:
+						step_err = "Child node already exists under parent: " + effective_name
+
 					if step_err.is_empty():
 						var shape: Resource = ClassDB.instantiate(shape_type)
 						if op.has("shapeParams") and typeof(op["shapeParams"]) == TYPE_DICTIONARY:
@@ -907,7 +1027,7 @@ func _op_patch_scene(req: Dictionary) -> Dictionary:
 								step_err = str(sp_res.get("error", "shapeParams error"))
 						if step_err.is_empty():
 							var col: Node = ClassDB.instantiate(col_type)
-							col.name = col_name if not col_name.is_empty() else col_type
+							col.name = effective_name
 							parent.add_child(col)
 							_set_owner_recursive(col, scene_root)
 							col.set("shape", shape)

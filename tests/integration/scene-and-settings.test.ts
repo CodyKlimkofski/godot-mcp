@@ -217,6 +217,56 @@ describe("SceneService (headless Godot backed)", () => {
     await expect(patchScene(godot, proj.dir, "/tmp/outside.tscn", [])).rejects.toThrow(/project/i);
   });
 
+  it("rejects malformed vector/rect/transform properties and duplicate add_collision_shape names atomically", async () => {
+    const godot = await locateGodot();
+    const proj = await createTempGodotProject();
+    cleanups.push(proj.cleanup);
+
+    const baseRes = await patchScene(godot, proj.dir, "res://guards.tscn", [
+      { op: "create_scene", rootType: "Node2D", rootName: "Root" },
+      { op: "add_node", parentPath: ".", name: "Body", type: "CharacterBody2D" },
+      { op: "add_node", parentPath: ".", name: "Sprite", type: "Sprite2D" },
+      { op: "add_node", parentPath: ".", name: "Line", type: "Line2D" },
+      { op: "add_collision_shape", parentPath: "Body", shapeType: "RectangleShape2D", shapeParams: { size: { x: 10, y: 10 } } },
+    ]);
+    expect(baseRes.ok).toBe(true);
+    const beforeScene = await fs.readFile(path.join(proj.dir, "guards.tscn"), "utf8");
+
+    // Malformed Vector2, malformed Rect2 (nested invalid position), malformed Transform2D, null Vector2, and invalid PackedVector2Array.
+    for (const badProps of [
+      { nodePath: "Body", properties: { position: "10,20" } },
+      { nodePath: "Body", properties: { position: [10] } },
+      { nodePath: "Body", properties: { position: null } },
+      { nodePath: "Sprite", properties: { region_rect: { position: "bad", size: { x: 1, y: 1 } } } },
+      { nodePath: "Body", properties: { transform: { origin: "bad" } } },
+      { nodePath: "Line", properties: { points: ["bad"] } },
+    ] as const) {
+      const res = await patchScene(godot, proj.dir, "res://guards.tscn", [
+        { op: "modify_node", ...badProps },
+      ]);
+      expect(res.ok).toBe(false);
+      expect(res.appliedOps).toBe(0);
+      expect(res.diagnostics.some((d) => d.severity === "error")).toBe(true);
+    }
+
+    // Duplicate add_collision_shape with omitted name (collides on default "CollisionShape2D") and explicit duplicate name.
+    const dupDefaultCol = await patchScene(godot, proj.dir, "res://guards.tscn", [
+      { op: "add_collision_shape", parentPath: "Body", shapeType: "CircleShape2D" },
+    ]);
+    expect(dupDefaultCol.ok).toBe(false);
+    expect(dupDefaultCol.appliedOps).toBe(0);
+
+    const dupNamedCol = await patchScene(godot, proj.dir, "res://guards.tscn", [
+      { op: "add_collision_shape", parentPath: ".", name: "Body", shapeType: "CircleShape2D" },
+    ]);
+    expect(dupNamedCol.ok).toBe(false);
+    expect(dupNamedCol.appliedOps).toBe(0);
+
+    // Scene on disk must remain untouched after all rejected patches.
+    const afterScene = await fs.readFile(path.join(proj.dir, "guards.tscn"), "utf8");
+    expect(afterScene).toBe(beforeScene);
+  });
+
   it("patches project.godot autoloads/InputMap and runs arbitrary headless GDScript", async () => {
     const godot = await locateGodot();
     const proj = await createTempGodotProject({
