@@ -64,17 +64,26 @@ async function main(): Promise<void> {
   });
   const transport = new StdioServerTransport();
 
-  const shutdownAndExit = (code: number) => {
+  let shuttingDown = false;
+  const shutdownAndExit = (code: number): void => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     void dispose().finally(() => process.exit(code));
   };
 
   transport.onclose = () => {
-    void dispose();
+    shutdownAndExit(0);
   };
   process.once("SIGINT", () => shutdownAndExit(0));
   process.once("SIGTERM", () => shutdownAndExit(0));
 
   await server.connect(transport);
+
+  if (process.stdin.readableEnded) {
+    shutdownAndExit(0);
+  } else {
+    process.stdin.once("end", () => shutdownAndExit(0));
+  }
 }
 
 main().catch((err) => {

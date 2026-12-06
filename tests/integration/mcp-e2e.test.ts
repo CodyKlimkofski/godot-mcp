@@ -54,6 +54,27 @@ afterEach(async () => {
   }
 });
 
+async function connectE2eClient(
+  projectDir: string,
+): Promise<{ client: Client; transport: StdioClientTransport }> {
+  const env = Object.fromEntries(
+    Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+  );
+  const transport = new StdioClientTransport({
+    command: process.execPath,
+    args: [CLI_PATH, "--project", projectDir],
+    env,
+    stderr: "pipe",
+  });
+  const client = new Client({ name: "mcp-e2e-client", version: "1.0.0" });
+  cleanups.push(async () => {
+    await client.close().catch(() => {});
+    await transport.close().catch(() => {});
+  });
+  await client.connect(transport);
+  return { client, transport };
+}
+
 describe("MCP Server Stdio E2E", () => {
   it("lists exact 14 tools, handles errors cleanly, and runs author -> validate -> launch -> step -> logs -> stop", async () => {
     const proj = await createTempGodotProject({
@@ -68,22 +89,7 @@ describe("MCP Server Stdio E2E", () => {
     });
     cleanups.push(proj.cleanup);
 
-    const env = Object.fromEntries(
-      Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
-    );
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args: [CLI_PATH, "--project", proj.dir],
-      env,
-      stderr: "pipe",
-    });
-    const client = new Client({ name: "mcp-e2e-client", version: "1.0.0" });
-    cleanups.push(async () => {
-      await client.close().catch(() => {});
-      await transport.close().catch(() => {});
-    });
-
-    await client.connect(transport);
+    const { client } = await connectE2eClient(proj.dir);
 
     const listed = await client.listTools();
     const toolNames = listed.tools.map((t) => t.name).sort();
@@ -268,4 +274,40 @@ describe("MCP Server Stdio E2E", () => {
     expect(stopRes.ok).toBe(true);
     await expect(fs.access(path.join(proj.dir, "override.cfg"))).rejects.toThrow();
   }, 60_000);
+
+  it("disposes active game session and exits promptly on stdin EOF without game_stop", async () => {
+    const proj = await createTempGodotProject({
+      "main.tscn": '[gd_scene format=3]\n\n[node name="Root" type="Node2D"]\n',
+    });
+    cleanups.push(proj.cleanup);
+
+    const { client, transport } = await connectE2eClient(proj.dir);
+    const cliPid = transport.pid;
+    expect(cliPid).toBeTypeOf("number");
+
+    const launchRes = parseJsonText(
+      await client.callTool({
+        name: "game_launch",
+        arguments: {
+          scene: "res://main.tscn",
+          resolution: { width: 320, height: 240 },
+          startPaused: true,
+        },
+      }),
+    );
+    expect(launchRes.ok).toBe(true);
+    const godotPid = launchRes.pid as number;
+    expect(godotPid).toBeTypeOf("number");
+
+    // Closing the transport closes stdin without calling game_stop or sending SIGTERM first;
+    // StdioClientTransport waits 2000ms before escalating to SIGTERM, so <1500ms proves EOF cleanup.
+    const t0 = Date.now();
+    await client.close();
+    const closeMs = Date.now() - t0;
+
+    expect(closeMs).toBeLessThan(1500);
+    expect(() => process.kill(cliPid!, 0)).toThrow();
+    expect(() => process.kill(godotPid, 0)).toThrow();
+    await expect(fs.access(path.join(proj.dir, "override.cfg"))).rejects.toThrow();
+  }, 30_000);
 });
