@@ -1,8 +1,10 @@
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
+import { createGodotMcpServer } from "../../src/index.js";
 import { locateGodot, resolveGdscriptAssetPath } from "../../src/godot/locator.js";
+import { OverrideInjector } from "../../src/pilot/override-injector.js";
 import { GameSessionManager } from "../../src/pilot/session-manager.js";
 import { createTempGodotProject } from "../helpers/fixture-project.js";
 
@@ -77,6 +79,7 @@ describe("Pilot playtest & GameSessionManager (live Godot)", () => {
     });
     expect(launchRes.ok).toBe(true);
     expect(launchRes.pid).toBeGreaterThan(0);
+    expect(launchRes.scene).toBe("res://main.tscn");
     expect(session.isRunning()).toBe(true);
 
     // Pre-existing override.cfg must already be restored byte-for-byte while the game is still running.
@@ -606,5 +609,49 @@ describe("Pilot playtest & GameSessionManager (live Godot)", () => {
     expect(cleanEval.ok).toBe(true);
     expect(cleanEval.result).toBe(42);
     expect(cleanEval.diagnostics).toEqual([]);
+  });
+
+  it("cancels an in-flight pre-spawn launch on dispose() before spawning Godot", async () => {
+    const proj = await createTempGodotProject();
+    cleanups.push(proj.cleanup);
+
+    const { session, dispose } = createGodotMcpServer({ defaultProjectPath: proj.dir });
+    let enteredPrepare!: () => void;
+    const prepareEntered = new Promise<void>((resolve) => {
+      enteredPrepare = resolve;
+    });
+    let releasePrepare!: () => void;
+    const prepareGate = new Promise<void>((resolve) => {
+      releasePrepare = resolve;
+    });
+
+    const origPrepare = OverrideInjector.prepare.bind(OverrideInjector);
+    const prepareSpy = vi.spyOn(OverrideInjector, "prepare").mockImplementationOnce(async (dir) => {
+      enteredPrepare();
+      await prepareGate;
+      return origPrepare(dir);
+    });
+    cleanups.push(async () => {
+      prepareSpy.mockRestore();
+      await dispose();
+    });
+
+    const fakeGodot = {
+      path: "/nonexistent-godot-should-not-spawn",
+      version: { major: 4, minor: 5, patch: 1, status: "stable", raw: "4.5.1.stable", supportsLogger: true },
+    };
+    const launchPromise = session.launch(fakeGodot, { projectPath: proj.dir });
+    await prepareEntered;
+
+    const disposePromise = dispose();
+    releasePrepare();
+    await disposePromise;
+
+    const launchRes = await launchPromise;
+    expect(launchRes.ok).toBe(false);
+    expect(session.isRunning()).toBe(false);
+    expect(fs.existsSync(path.join(proj.dir, "override.cfg"))).toBe(false);
+    expect(launchRes.diagnostics.some((d) => d.message.includes("ENOENT"))).toBe(false);
+    await expect(session.launch(fakeGodot, { projectPath: proj.dir })).rejects.toThrow(/disposed/i);
   });
 });

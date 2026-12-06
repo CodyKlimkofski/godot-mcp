@@ -74,8 +74,8 @@ async function main(): Promise<void> {
   transport.onclose = () => {
     shutdownAndExit(0);
   };
-  process.once("SIGINT", () => shutdownAndExit(0));
-  process.once("SIGTERM", () => shutdownAndExit(0));
+  process.on("SIGINT", () => shutdownAndExit(0));
+  process.on("SIGTERM", () => shutdownAndExit(0));
 
   await server.connect(transport);
 

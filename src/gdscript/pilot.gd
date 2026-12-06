@@ -164,6 +164,8 @@ func _ready() -> void:
 	_drain_logger()
 	var cs_after := get_tree().current_scene
 	var scene_path := cs_after.scene_file_path if (cs_after != null and is_instance_valid(cs_after)) else ""
+	if scene_path.is_empty():
+		scene_path = str(ProjectSettings.get_setting("application/run/main_scene", ""))
 	_send_json({
 		"type": "hello",
 		"godotVersion": str(Engine.get_version_info().get("string", "")),
@@ -568,7 +570,7 @@ func _compile_eval_runner(code: String, wrap_expr_fallback: bool = false) -> Dic
 
 
 func _check_until(until_cfg: Dictionary, until_runner: Variant, base_error_seq: int) -> String:
-	# shortcut: onNewError relies on Godot >= 4.5 Logger; Godot 4.0-4.4 falls back to stderr diagnostics.
+	# shortcut: until.onNewError requires Godot >= 4.5 Logger, tail stderr in pilot if 4.0-4.4 onNewError is needed.
 	if bool(until_cfg.get("onNewError", false)) and _error_seq > base_error_seq:
 		return "until_error"
 	var ui_target := str(until_cfg.get("uiNodeVisible", ""))

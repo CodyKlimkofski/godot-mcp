@@ -215,6 +215,15 @@ describe("SceneService (headless Godot backed)", () => {
     // Path traversal outside the project must be rejected before running Godot.
     await expect(inspectScene(godot, proj.dir, "res://../outside.tscn")).rejects.toThrow(/project/i);
     await expect(patchScene(godot, proj.dir, "/tmp/outside.tscn", [])).rejects.toThrow(/project/i);
+
+    // Leading ".." in a filename must not be treated as parent-directory traversal.
+    const dotdotRes = await patchScene(godot, proj.dir, "res://..notes.tscn", [
+      { op: "create_scene", rootType: "Node", rootName: "Notes" },
+    ]);
+    expect(dotdotRes.ok).toBe(true);
+    const dotdotInspected = await inspectScene(godot, proj.dir, "..notes.tscn");
+    expect(dotdotInspected.scenePath).toBe("res://..notes.tscn");
+    expect(dotdotInspected.root.name).toBe("Notes");
   });
 
   it("rejects malformed vector/rect/transform properties and duplicate add_collision_shape names atomically", async () => {

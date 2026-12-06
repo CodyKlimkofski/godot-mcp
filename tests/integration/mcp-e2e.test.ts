@@ -296,6 +296,7 @@ describe("MCP Server Stdio E2E", () => {
       }),
     );
     expect(launchRes.ok).toBe(true);
+    expect(launchRes.scene).toBe("res://main.tscn");
     const godotPid = launchRes.pid as number;
     expect(godotPid).toBeTypeOf("number");
 

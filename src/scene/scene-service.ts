@@ -78,6 +78,10 @@ async function pathExists(targetPath: string): Promise<boolean> {
   }
 }
 
+function escapesRoot(rel: string): boolean {
+  return rel === ".." || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel);
+}
+
 async function resolveProjectResourcePath(
   resolvedProjectDir: string,
   inputPath: string,
@@ -106,7 +110,7 @@ async function resolveProjectResourcePath(
   }
 
   const relFromRoot = path.relative(resolvedProjectDir, absTarget);
-  if (!relFromRoot || relFromRoot === "." || relFromRoot.startsWith("..") || path.isAbsolute(relFromRoot)) {
+  if (!relFromRoot || relFromRoot === "." || escapesRoot(relFromRoot)) {
     throw new Error(`${label} resolves outside project directory: ${inputPath}`);
   }
 
@@ -122,7 +126,7 @@ async function resolveProjectResourcePath(
     fs.realpath(probe),
   ]);
   const realRel = path.relative(realRoot, realAncestor);
-  if (realRel.startsWith("..") || path.isAbsolute(realRel)) {
+  if (escapesRoot(realRel)) {
     throw new Error(`${label} resolves outside project directory: ${inputPath}`);
   }
 

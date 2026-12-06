@@ -22,7 +22,7 @@ jobs:
       - name: Install xvfb and Godot 4
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends xvfb libfontconfig1 libgl1 curl unzip
+          sudo apt-get install -y --no-install-recommends xvfb libfontconfig1 libgl1 libxcursor1 libxinerama1 libxrandr2 libxi6 libgl1-mesa-dri curl unzip
           curl -fsSL -o /tmp/godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
           unzip -q /tmp/godot.zip -d /tmp/godot
           sudo mv "/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64" /usr/local/bin/godot

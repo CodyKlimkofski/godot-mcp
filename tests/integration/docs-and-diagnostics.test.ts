@@ -31,6 +31,10 @@ describe("docs cache & static diagnostics", () => {
     const searchRes = await cache2.lookup(godot, { search: "move_and_slide" });
     expect(searchRes.found).toBe(true);
     expect(searchRes.matches.some((m) => m.className === "CharacterBody2D" && m.name === "move_and_slide")).toBe(true);
+
+    const missingSearchRes = await cache2.lookup(godot, { className: "Node2D", search: "nonexistent_xyz" });
+    expect(missingSearchRes.found).toBe(false);
+    expect(missingSearchRes.matches).toEqual([]);
   });
 
   it("reads project_info and reports ok=true on valid project, exact file/line error on broken script", async () => {

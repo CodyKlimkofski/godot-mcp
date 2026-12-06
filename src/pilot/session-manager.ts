@@ -1,6 +1,5 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
-import path from "node:path";
 import { buildGodotEnv } from "../godot/locator.js";
 import { resolveProjectPath } from "../godot/project.js";
 import { parseGodotStderr } from "../godot/runner.js";
@@ -93,140 +92,198 @@ export class GameSessionManager {
   private exitPromise: Promise<number | null> | null = null;
   private running = false;
   private paused = false;
+  private launching = false;
+  private launchCancelled = false;
+  private disposed = false;
+  private preSpawnPromise: Promise<void> | null = null;
+  private closePromise: Promise<void> | null = null;
 
   isRunning(): boolean {
     return this.running;
   }
 
+  markDisposed(): void {
+    this.disposed = true;
+  }
+
   async launch(godot: GodotBinaryInfo, opts: LaunchOptions): Promise<LaunchResult> {
-    if (this.running) {
+    if (this.disposed) {
+      throw new Error("Game session manager has been disposed");
+    }
+    if (this.running || this.launching) {
       throw new Error("A game session is already running");
     }
-    // Reclaim any prior server/tempHome left from a mid-run process crash before starting fresh.
-    await this.closeResources();
 
-    const resolvedProject = await resolveProjectPath(opts.projectPath);
-    const timeoutMs = opts.timeoutMs ?? 15_000;
-
-    this.stderrBuffer = "";
-    this.exitCode = null;
-    this.projectPath = resolvedProject;
-    this.paused = false;
-
-    const server = new NdjsonBridgeServer();
-    this.server = server;
-
-    let tempHome: string | undefined;
-    let port: number;
-    try {
-      await OverrideInjector.prepare(resolvedProject);
-      port = await server.start();
-      const builtEnv = await buildGodotEnv(process.env);
-      tempHome = builtEnv.tempHome;
-      this.tempHome = tempHome;
-
-      const args: string[] = ["--path", resolvedProject, "--windowed"];
-      if (opts.resolution) {
-        args.push("--resolution", `${opts.resolution.width}x${opts.resolution.height}`);
+    this.launching = true;
+    this.launchCancelled = false;
+    let resolvePreSpawn!: () => void;
+    let preSpawnSettled = false;
+    const finishPreSpawn = () => {
+      if (!preSpawnSettled) {
+        preSpawnSettled = true;
+        this.launching = false;
+        this.preSpawnPromise = null;
+        resolvePreSpawn();
       }
-      if (opts.position) {
-        args.push("--position", `${opts.position.x},${opts.position.y}`);
-      }
-      if (opts.scene) {
-        args.push("--scene", normalizeSceneArg(opts.scene));
-      }
-      if (opts.extraArgs?.length) {
-        args.push(...opts.extraArgs);
-      }
+    };
+    this.preSpawnPromise = new Promise<void>((resolve) => {
+      resolvePreSpawn = resolve;
+    });
 
-      const child = spawn(godot.path, args, {
-        env: {
-          ...builtEnv.env,
-          GODOT_MCP_PORT: String(port),
-          GODOT_MCP_START_PAUSED: opts.startPaused ? "1" : "0",
+    const abortedResult = (): LaunchResult => ({
+      ok: false,
+      paused: false,
+      diagnostics: [
+        {
+          kind: "error",
+          severity: "error",
+          source: "stderr",
+          errorType: "error",
+          message: "Game launch aborted",
         },
-        stdio: ["ignore", "pipe", "pipe"],
-      });
-      this.child = child;
-      this.running = true;
+      ],
+    });
 
-      child.stderr.setEncoding("utf8");
-      child.stderr.on("data", (chunk: string) => {
-        this.stderrBuffer += chunk;
-      });
-      child.stdout.resume();
+    try {
+      // Reclaim any prior server/tempHome left from a mid-run process crash before starting fresh.
+      await this.closeResources();
+      if (this.launchCancelled || this.disposed) return abortedResult();
 
-      let resolveEarlyExit!: (info: { kind: "exit"; code: number | null; err?: Error }) => void;
-      const earlyExit = new Promise<{ kind: "exit"; code: number | null; err?: Error }>((resolve) => {
-        resolveEarlyExit = resolve;
-      });
+      const resolvedProject = await resolveProjectPath(opts.projectPath);
+      if (this.launchCancelled || this.disposed) return abortedResult();
 
-      this.exitPromise = new Promise<number | null>((resolve) => {
-        const finalizeExit = (code: number | null, err?: Error) => {
-          this.exitCode = code;
-          this.running = false;
-          resolveEarlyExit({ kind: "exit", code, err });
-          resolve(code);
-        };
-        child.once("error", (err) => finalizeExit(null, err));
-        child.once("close", (code) => finalizeExit(code));
-      });
+      const timeoutMs = opts.timeoutMs ?? 15_000;
 
-      const raceResult = await Promise.race([
-        server.waitForHello(timeoutMs).then((hello) => ({ kind: "hello" as const, hello })),
-        earlyExit,
-      ]);
+      this.stderrBuffer = "";
+      this.exitCode = null;
+      this.projectPath = resolvedProject;
+      this.paused = false;
 
-      if (raceResult.kind === "exit") {
-        await this.cleanupAfterFailedLaunch(resolvedProject);
-        const diagnostics = this.collectAllDiagnostics();
-        if (!diagnostics.some((d) => d.severity === "error")) {
-          diagnostics.push({
-            kind: "error",
-            severity: "error",
-            source: "stderr",
-            errorType: "error",
-            message: raceResult.err
-              ? raceResult.err.message
-              : `Godot exited before pilot handshake (code ${raceResult.code})`,
-          });
+      const server = new NdjsonBridgeServer();
+      this.server = server;
+
+      try {
+        await OverrideInjector.prepare(resolvedProject);
+        if (this.launchCancelled || this.disposed) {
+          throw new Error("Game launch aborted");
         }
+        const port = await server.start();
+        if (this.launchCancelled || this.disposed) {
+          throw new Error("Game launch aborted");
+        }
+        const builtEnv = await buildGodotEnv(process.env);
+        this.tempHome = builtEnv.tempHome;
+        if (this.launchCancelled || this.disposed) {
+          throw new Error("Game launch aborted");
+        }
+
+        const args: string[] = ["--path", resolvedProject, "--windowed"];
+        if (opts.resolution) {
+          args.push("--resolution", `${opts.resolution.width}x${opts.resolution.height}`);
+        }
+        if (opts.position) {
+          args.push("--position", `${opts.position.x},${opts.position.y}`);
+        }
+        if (opts.scene) {
+          args.push("--scene", normalizeSceneArg(opts.scene));
+        }
+        if (opts.extraArgs?.length) {
+          args.push(...opts.extraArgs);
+        }
+
+        const child = spawn(godot.path, args, {
+          env: {
+            ...builtEnv.env,
+            GODOT_MCP_PORT: String(port),
+            GODOT_MCP_START_PAUSED: opts.startPaused ? "1" : "0",
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        this.child = child;
+        this.running = true;
+        finishPreSpawn();
+
+        child.stderr.setEncoding("utf8");
+        child.stderr.on("data", (chunk: string) => {
+          this.stderrBuffer += chunk;
+        });
+        child.stdout.resume();
+
+        let resolveEarlyExit!: (info: { kind: "exit"; code: number | null; err?: Error }) => void;
+        const earlyExit = new Promise<{ kind: "exit"; code: number | null; err?: Error }>((resolve) => {
+          resolveEarlyExit = resolve;
+        });
+
+        this.exitPromise = new Promise<number | null>((resolve) => {
+          const finalizeExit = (code: number | null, err?: Error) => {
+            this.exitCode = code;
+            this.running = false;
+            resolveEarlyExit({ kind: "exit", code, err });
+            resolve(code);
+          };
+          child.once("error", (err) => finalizeExit(null, err));
+          child.once("close", (code) => finalizeExit(code));
+        });
+
+        const raceResult = await Promise.race([
+          server.waitForHello(timeoutMs).then((hello) => ({ kind: "hello" as const, hello })),
+          earlyExit,
+        ]);
+
+        if (raceResult.kind === "exit") {
+          await this.cleanupAfterFailedLaunch(resolvedProject);
+          const diagnostics = this.collectAllDiagnostics();
+          if (!diagnostics.some((d) => d.severity === "error")) {
+            diagnostics.push({
+              kind: "error",
+              severity: "error",
+              source: "stderr",
+              errorType: "error",
+              message: raceResult.err
+                ? raceResult.err.message
+                : `Godot exited before pilot handshake (code ${raceResult.code})`,
+            });
+          }
+          return { ok: false, paused: false, diagnostics };
+        }
+
+        // Allow any parallel stderr pipe data to flush briefly when a script parse error happened on boot.
+        await new Promise((r) => setTimeout(r, 25));
+        const startupDiagnostics = this.collectAllDiagnostics();
+        if (startupDiagnostics.some(isFatalStartupDiagnostic)) {
+          await this.stop();
+          return { ok: false, paused: false, diagnostics: startupDiagnostics };
+        }
+
+        // Belt-and-suspenders check in case pilot._init() could not restore (should already be clean).
+        await OverrideInjector.restore(resolvedProject);
+
+        const { hello } = raceResult;
+        this.paused = Boolean(hello.paused ?? opts.startPaused ?? false);
+        return {
+          ok: true,
+          pid: typeof hello.pid === "number" ? hello.pid : child.pid,
+          godotVersion: typeof hello.godotVersion === "string" ? hello.godotVersion : godot.version.raw,
+          paused: this.paused,
+          scene: typeof hello.scene === "string" && hello.scene.length > 0 ? hello.scene : opts.scene,
+          diagnostics: startupDiagnostics,
+        };
+      } catch (err) {
+        await this.terminateHungChild();
+        await this.cleanupAfterFailedLaunch(resolvedProject);
+        finishPreSpawn();
+        const diagnostics = this.collectAllDiagnostics();
+        diagnostics.push({
+          kind: "error",
+          severity: "error",
+          source: "stderr",
+          errorType: "error",
+          message: err instanceof Error ? err.message : String(err),
+        });
         return { ok: false, paused: false, diagnostics };
       }
-
-      // Allow any parallel stderr pipe data to flush briefly when a script parse error happened on boot.
-      await new Promise((r) => setTimeout(r, 25));
-      const startupDiagnostics = this.collectAllDiagnostics();
-      if (startupDiagnostics.some(isFatalStartupDiagnostic)) {
-        await this.stop();
-        return { ok: false, paused: false, diagnostics: startupDiagnostics };
-      }
-
-      // Belt-and-suspenders check in case pilot._init() could not restore (should already be clean).
-      await OverrideInjector.restore(resolvedProject);
-
-      const { hello } = raceResult;
-      this.paused = Boolean(hello.paused ?? opts.startPaused ?? false);
-      return {
-        ok: true,
-        pid: typeof hello.pid === "number" ? hello.pid : child.pid,
-        godotVersion: typeof hello.godotVersion === "string" ? hello.godotVersion : godot.version.raw,
-        paused: this.paused,
-        scene: typeof hello.scene === "string" ? hello.scene : opts.scene,
-        diagnostics: startupDiagnostics,
-      };
-    } catch (err) {
-      await this.terminateHungChild();
-      await this.cleanupAfterFailedLaunch(resolvedProject);
-      const diagnostics = this.collectAllDiagnostics();
-      diagnostics.push({
-        kind: "error",
-        severity: "error",
-        source: "stderr",
-        errorType: "error",
-        message: err instanceof Error ? err.message : String(err),
-      });
-      return { ok: false, paused: false, diagnostics };
+    } finally {
+      finishPreSpawn();
     }
   }
 
@@ -314,6 +371,12 @@ export class GameSessionManager {
   }
 
   async stop(): Promise<{ ok: boolean; exitCode: number | null; diagnostics: DiagnosticItem[] }> {
+    if (this.launching) {
+      this.launchCancelled = true;
+    }
+    if (this.preSpawnPromise) {
+      await this.preSpawnPromise;
+    }
     if (this.child && this.running) {
       if (this.server) {
         await this.server.request("quit", undefined, 500).catch(() => {});
@@ -399,27 +462,35 @@ export class GameSessionManager {
   }
 
   private async closeResources(explicitProjectPath?: string): Promise<void> {
-    this.running = false;
-    this.paused = false;
-
-    if (this.server) {
-      const srv = this.server;
-      await srv.close().catch(() => {});
-      // Retain server only if needed? No, diagnostics were collected before closeResources in stop/launch.
+    if (this.closePromise) {
+      return this.closePromise;
     }
+    this.closePromise = (async () => {
+      this.running = false;
+      this.paused = false;
 
-    const projectDir = explicitProjectPath ?? this.projectPath;
-    if (projectDir) {
-      await OverrideInjector.restore(projectDir).catch(() => {});
-    }
+      if (this.server) {
+        const srv = this.server;
+        await srv.close().catch(() => {});
+        // Retain closed bridge so post-stop getLogs() and failed-launch diagnostics keep buffered entries.
+      }
 
-    if (this.tempHome) {
-      const tmp = this.tempHome;
-      this.tempHome = undefined;
-      await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
-    }
+      const projectDir = explicitProjectPath ?? this.projectPath;
+      if (projectDir) {
+        await OverrideInjector.restore(projectDir).catch(() => {});
+      }
 
-    this.child = null;
-    this.exitPromise = null;
+      if (this.tempHome) {
+        const tmp = this.tempHome;
+        this.tempHome = undefined;
+        await fs.rm(tmp, { recursive: true, force: true }).catch(() => {});
+      }
+
+      this.child = null;
+      this.exitPromise = null;
+    })().finally(() => {
+      this.closePromise = null;
+    });
+    return this.closePromise;
   }
 }

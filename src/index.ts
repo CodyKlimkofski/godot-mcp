@@ -49,10 +49,9 @@ export function createGodotMcpServer(opts?: {
   let disposePromise: Promise<void> | null = null;
   const dispose = (): Promise<void> => {
     if (!disposePromise) {
+      session.markDisposed();
       disposePromise = (async () => {
-        if (session.isRunning()) {
-          await session.stop().catch(() => {});
-        }
+        await session.stop().catch(() => {});
         await server.close().catch(() => {});
       })();
     }

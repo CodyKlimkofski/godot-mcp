@@ -417,7 +417,7 @@ export class GodotDocsCache {
       }
 
       return {
-        found: query.member ? matches.length > 0 : true,
+        found: filterText ? matches.length > 0 : true,
         className: cls.name,
         ...(cls.inherits ? { inherits: cls.inherits } : {}),
         ...(cls.briefDescription ? { briefDescription: cls.briefDescription } : {}),

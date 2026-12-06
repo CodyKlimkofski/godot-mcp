@@ -1,7 +1,7 @@
 require "language/node"
 
 class GodotMcp < Formula
-  desc "Zero-setup Godot 4.x MCP server for scene authoring, cached API docs, diagnostics, and deterministic game playtesting"
+  desc "Zero-setup Godot 4.x MCP server for authoring and playtesting"
   homepage "https://github.com/CodyKlimkofski/godot-mcp"
   # Placeholder tarball URL and SHA-256: replace with the published npm tarball
   # URL and SHA-256 printed by .github/workflows/release.yml when cutting a release tag.
