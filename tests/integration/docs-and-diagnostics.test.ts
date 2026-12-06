@@ -1,4 +1,4 @@
-import { describe, it, expect, afterEach } from "vitest";
+import { describe, it, expect, afterEach, vi } from "vitest";
 import os from "node:os";
 import path from "node:path";
 import fs from "node:fs/promises";
@@ -71,5 +71,53 @@ describe("docs cache & static diagnostics", () => {
 
     const scriptsOnlyDiag = await runProjectDiagnostics(godot, proj.dir, { scriptsOnly: true });
     expect(scriptsOnlyDiag.ok).toBe(true);
+  });
+
+  it("deduplicates concurrent cold-cache lookups, isolates cwd from ambient project.godot, and fails ok when runImport exits non-zero", async () => {
+    const godot = await locateGodot();
+    const cacheDir = await fs.mkdtemp(path.join(os.tmpdir(), "godot-docs-concurrent-"));
+    cleanups.push(() => fs.rm(cacheDir, { recursive: true, force: true }));
+
+    const ambientProj = await createTempGodotProject({
+      "project.godot": 'config_version=5\n[application]\nconfig/name="Ambient"\n[autoload]\nBad="*res://missing.gd"\n',
+    });
+    cleanups.push(ambientProj.cleanup);
+
+    const cache = new GodotDocsCache(cacheDir);
+    const buildSpy = vi.spyOn(cache as unknown as { loadOrBuildIndex: (...args: unknown[]) => Promise<unknown> }, "loadOrBuildIndex");
+
+    const prevCwd = process.cwd();
+    process.chdir(ambientProj.dir);
+    try {
+      const [r1, r2, r3] = await Promise.all([
+        cache.lookup(godot, { className: "CharacterBody2D", member: "move_and_slide" }),
+        cache.lookup(godot, { className: "Node2D", member: "position" }),
+        cache.lookup(godot, { search: "CharacterBody2D" }),
+      ]);
+      expect(r1.found).toBe(true);
+      expect(r2.found).toBe(true);
+      expect(r3.found).toBe(true);
+    } finally {
+      process.chdir(prevCwd);
+    }
+
+    expect(buildSpy).toHaveBeenCalledTimes(1);
+    const versionDir = path.join(cacheDir, godot.version.raw);
+    expect(await fs.readdir(versionDir)).toEqual(["api-index.json"]);
+    const parsed = JSON.parse(await fs.readFile(path.join(versionDir, "api-index.json"), "utf8")) as {
+      classes: Record<string, unknown>;
+    };
+    expect(Object.keys(parsed.classes).length).toBeGreaterThan(100);
+    await expect(fs.stat(path.join(ambientProj.dir, ".godot"))).rejects.toThrow();
+
+    const emptyProj = await createTempGodotProject({});
+    cleanups.push(emptyProj.cleanup);
+    const failingImportDiag = await runProjectDiagnostics(
+      { path: process.execPath, version: godot.version },
+      emptyProj.dir,
+      { runImport: true },
+    );
+    expect(failingImportDiag.ok).toBe(false);
+    expect(failingImportDiag.diagnostics.some((d) => d.severity === "error" && d.message.includes("--import"))).toBe(true);
   });
 });

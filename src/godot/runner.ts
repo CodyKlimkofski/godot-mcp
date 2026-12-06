@@ -88,6 +88,7 @@ export interface RunGodotHeadlessOptions {
   projectPath?: string;
   args: string[];
   env?: NodeJS.ProcessEnv;
+  cwd?: string;
   timeoutMs?: number;
 }
 
@@ -116,6 +117,7 @@ export async function runGodotHeadless(
     return await new Promise<RunGodotHeadlessResult>((resolve, reject) => {
       const child = spawn(opts.godot.path, fullArgs, {
         env,
+        ...(opts.cwd ? { cwd: opts.cwd } : {}),
         stdio: ["ignore", "pipe", "pipe"],
       });
 

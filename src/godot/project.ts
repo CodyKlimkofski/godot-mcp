@@ -330,6 +330,7 @@ export async function runProjectDiagnostics(
   const resolvedPath = await resolveProjectPath(projectPath);
   const diagnostics: DiagnosticItem[] = [];
 
+  let importFailed = false;
   if (opts?.runImport) {
     const importRun = await runGodotHeadless({
       godot,
@@ -338,6 +339,20 @@ export async function runProjectDiagnostics(
       timeoutMs: 60_000,
     });
     diagnostics.push(...importRun.diagnostics);
+    if (importRun.timedOut || importRun.exitCode !== 0) {
+      importFailed = true;
+      if (!importRun.diagnostics.some((d) => d.severity === "error")) {
+        diagnostics.push({
+          kind: "error",
+          severity: "error",
+          source: "stderr",
+          errorType: "error",
+          message: importRun.timedOut
+            ? "Godot --import timed out"
+            : `Godot --import exited with code ${importRun.exitCode}`,
+        });
+      }
+    }
   }
 
   const assets = await collectProjectAssets(resolvedPath);
@@ -347,7 +362,7 @@ export async function runProjectDiagnostics(
   if (pathsToCheck.length === 0) {
     const deduped = dedupeDiagnostics(diagnostics);
     return {
-      ok: !deduped.some((d) => d.severity === "error"),
+      ok: !importFailed && !deduped.some((d) => d.severity === "error"),
       diagnostics: deduped,
       checkedFiles: 0,
     };
@@ -386,7 +401,7 @@ export async function runProjectDiagnostics(
   }
 
   const deduped = dedupeDiagnostics(diagnostics);
-  const ok = !run.timedOut && run.exitCode === 0 && !deduped.some((d) => d.severity === "error");
+  const ok = !importFailed && !run.timedOut && run.exitCode === 0 && !deduped.some((d) => d.severity === "error");
   return {
     ok,
     diagnostics: deduped,

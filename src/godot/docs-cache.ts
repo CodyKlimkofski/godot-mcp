@@ -266,6 +266,7 @@ function classMembersAsMatches(cls: IndexedClass): DocsMatchItem[] {
 export class GodotDocsCache {
   private readonly defaultCacheDir?: string;
   private readonly memoryCache = new Map<string, ApiIndex>();
+  private readonly inFlight = new Map<string, Promise<ApiIndex>>();
 
   constructor(cacheDir?: string) {
     this.defaultCacheDir = cacheDir;
@@ -293,6 +294,23 @@ export class GodotDocsCache {
       return inMemory;
     }
 
+    const existingBuild = this.inFlight.get(indexPath);
+    if (existingBuild) {
+      return existingBuild;
+    }
+
+    const buildPromise = this.loadOrBuildIndex(godot, versionDir, indexPath).finally(() => {
+      this.inFlight.delete(indexPath);
+    });
+    this.inFlight.set(indexPath, buildPromise);
+    return buildPromise;
+  }
+
+  private async loadOrBuildIndex(
+    godot: GodotBinaryInfo,
+    versionDir: string,
+    indexPath: string,
+  ): Promise<ApiIndex> {
     try {
       const raw = await fs.readFile(indexPath, "utf8");
       const parsed = JSON.parse(raw) as ApiIndex;
@@ -305,10 +323,15 @@ export class GodotDocsCache {
     }
 
     const tmpXmlDir = await fs.mkdtemp(path.join(os.tmpdir(), "godot-doctool-"));
+    const tmpIndexPath = path.join(
+      versionDir,
+      `.api-index-${process.pid}-${Math.random().toString(36).slice(2)}.tmp`,
+    );
     try {
       const res = await runGodotHeadless({
         godot,
         args: ["--doctool", tmpXmlDir, "--no-docbase"],
+        cwd: tmpXmlDir,
         timeoutMs: 60_000,
       });
       if (res.timedOut || res.exitCode !== 0) {
@@ -333,9 +356,13 @@ export class GodotDocsCache {
 
       const index: ApiIndex = { godotVersion: godot.version.raw, classes };
       await fs.mkdir(versionDir, { recursive: true });
-      await fs.writeFile(indexPath, JSON.stringify(index), "utf8");
+      await fs.writeFile(tmpIndexPath, JSON.stringify(index), "utf8");
+      await fs.rename(tmpIndexPath, indexPath);
       this.memoryCache.set(indexPath, index);
       return index;
+    } catch (err) {
+      await fs.rm(tmpIndexPath, { force: true }).catch(() => {});
+      throw err;
     } finally {
       await fs.rm(tmpXmlDir, { recursive: true, force: true }).catch(() => {});
     }
