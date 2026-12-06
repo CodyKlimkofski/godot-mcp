@@ -95,6 +95,20 @@ describe("MCP Server Stdio E2E", () => {
     const toolNames = listed.tools.map((t) => t.name).sort();
     expect(toolNames).toEqual([...EXPECTED_TOOLS].sort());
     expect(listed.tools).toHaveLength(14);
+    for (const tool of listed.tools) {
+      expect(tool.description?.length).toBeGreaterThan(40);
+      expect(tool.annotations).toMatchObject({
+        readOnlyHint: expect.any(Boolean),
+        destructiveHint: expect.any(Boolean),
+        idempotentHint: expect.any(Boolean),
+        openWorldHint: expect.any(Boolean),
+      });
+      expect(tool.outputSchema).toBeDefined();
+      const props = (tool.inputSchema?.properties ?? {}) as Record<string, { description?: string }>;
+      for (const [paramName, paramSchema] of Object.entries(props)) {
+        expect(paramSchema.description, `${tool.name}.${paramName} missing description`).toBeTruthy();
+      }
+    }
 
     // Invalid path returns isError: true without crashing the MCP server.
     const badInspect = await client.callTool({
