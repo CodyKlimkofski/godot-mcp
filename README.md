@@ -2,6 +2,8 @@
 
 Zero-setup Godot 4.x MCP server for scene authoring, cached ClassDB docs, headless diagnostics, and deterministic TAS-style game playtesting.
 
+![godot-mcp demo: ClassDB docs, atomic 3D scene authoring, mid-air ScriptBacktrace capture, and native 2x2 filmstrip playtesting](https://raw.githubusercontent.com/CodyKlimkofski/godot-mcp/main/docs/demo.gif)
+
 - **No `res://addons/` plugin required** — works on any Godot 4.x repo while keeping `git status` clean.
 - **Godot `>= 4.0`** (`>= 4.5` unlocks `OS.add_logger()` + `ScriptBacktrace` structured stack traces; `4.0–4.4` and pre-boot parse errors fall back to `stderr`).
 - **Node.js `>= 20.0.0`** with zero native C++ addons.
