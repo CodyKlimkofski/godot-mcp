@@ -2,7 +2,8 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import { resolveGdscriptAssetPath } from "../godot/locator.js";
 
-export const TRANSIENT_MARKER = "# __GODOT_MCP_TRANSIENT__";
+// Godot's ConfigFile/ProjectSettings parser only treats ';' as a comment; '#' aborts override.cfg parsing at line 1.
+export const TRANSIENT_MARKER = "; __GODOT_MCP_TRANSIENT__";
 const PILOT_AUTOLOAD_ENTRY = '_GodotMcpPilot="*res://.godot/mcp/pilot.gd"';
 
 function getPaths(projectPath: string) {
@@ -60,7 +61,7 @@ export class OverrideInjector {
 
     try {
       const content = await fs.readFile(overridePath, "utf8");
-      if (content.includes(TRANSIENT_MARKER)) {
+      if (content.includes(TRANSIENT_MARKER) || content.includes("# __GODOT_MCP_TRANSIENT__")) {
         await fs.rm(overridePath, { force: true });
       }
     } catch (err) {
