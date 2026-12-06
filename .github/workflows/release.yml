@@ -1,0 +1,65 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    env:
+      GODOT_VERSION: "4.5.1-stable"
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          registry-url: "https://registry.npmjs.org"
+          cache: "npm"
+
+      - name: Install xvfb and Godot 4
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends xvfb libfontconfig1 libgl1 curl unzip
+          curl -fsSL -o /tmp/godot.zip "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}/Godot_v${GODOT_VERSION}_linux.x86_64.zip"
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          sudo mv "/tmp/godot/Godot_v${GODOT_VERSION}_linux.x86_64" /usr/local/bin/godot
+          sudo chmod +x /usr/local/bin/godot
+          rm -rf /tmp/godot /tmp/godot.zip
+
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run build
+      - run: xvfb-run -a npm test
+
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --access public
+
+      - name: Compute npm tarball SHA-256 for Homebrew
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          TARBALL_URL="https://registry.npmjs.org/godot-mcp/-/godot-mcp-${VERSION}.tgz"
+          for i in 1 2 3 4 5; do
+            if curl -fsSL -o /tmp/godot-mcp.tgz "$TARBALL_URL"; then
+              break
+            fi
+            sleep 3
+          done
+          SHA256="$(sha256sum /tmp/godot-mcp.tgz | awk '{print $1}')"
+          echo "url \"$TARBALL_URL\""
+          echo "sha256 \"$SHA256\""
+          {
+            echo "### Homebrew Formula Bump"
+            echo '```ruby'
+            echo "url \"$TARBALL_URL\""
+            echo "sha256 \"$SHA256\""
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
