@@ -22,7 +22,7 @@ const scenePatchOpSchema = z.discriminatedUnion("op", [
       parentPath: z.string().min(1),
       name: z.string().min(1),
       type: z.string().min(1),
-      properties: z.record(z.unknown()).optional(),
+      properties: z.record(z.string(), z.unknown()).optional(),
       scriptPath: z.string().min(1).optional(),
       groups: z.array(z.string()).optional(),
     })
@@ -31,7 +31,7 @@ const scenePatchOpSchema = z.discriminatedUnion("op", [
     .object({
       op: z.literal("modify_node"),
       nodePath: z.string().min(1),
-      properties: z.record(z.unknown()).optional(),
+      properties: z.record(z.string(), z.unknown()).optional(),
       scriptPath: z.string().min(1).nullable().optional(),
       groups: z.array(z.string()).optional(),
     })
@@ -75,8 +75,8 @@ const scenePatchOpSchema = z.discriminatedUnion("op", [
       parentPath: z.string().min(1),
       name: z.string().min(1).optional(),
       shapeType: z.string().min(1),
-      shapeParams: z.record(z.unknown()).optional(),
-      properties: z.record(z.unknown()).optional(),
+      shapeParams: z.record(z.string(), z.unknown()).optional(),
+      properties: z.record(z.string(), z.unknown()).optional(),
     })
     .strict(),
 ]);

@@ -136,9 +136,10 @@ export function registerProjectTools(server: McpServer, ctx: ToolContext): void 
       inputSchema: z
         .object({
           projectPath: z.string().min(1).optional(),
-          set: z.record(z.unknown()).optional(),
+          set: z.record(z.string(), z.unknown()).optional(),
           autoloads: z
             .record(
+              z.string(),
               z.union([
                 z.string().min(1),
                 z.object({ path: z.string().min(1), singleton: z.boolean().optional() }).strict(),
@@ -148,6 +149,7 @@ export function registerProjectTools(server: McpServer, ctx: ToolContext): void 
             .optional(),
           inputActions: z
             .record(
+              z.string(),
               z.union([
                 z.array(inputEventSchema),
                 z
