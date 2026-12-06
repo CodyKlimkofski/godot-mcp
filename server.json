@@ -2,17 +2,17 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.CodyKlimkofski/godot-mcp",
   "title": "Godot MCP",
-  "description": "Zero-setup Godot 4.x MCP server for scene authoring, cached API docs, diagnostics, and deterministic TAS playtesting.",
+  "description": "Zero-setup Godot 4.x MCP server for scene authoring, API docs, diagnostics, and TAS playtesting.",
   "repository": {
     "url": "https://github.com/CodyKlimkofski/godot-mcp",
     "source": "github"
   },
-  "version": "0.1.0",
+  "version": "0.1.1",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@codyklim/godot-mcp",
-      "version": "0.1.0",
+      "version": "0.1.1",
       "transport": {
         "type": "stdio"
       }
