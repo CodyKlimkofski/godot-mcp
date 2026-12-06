@@ -18,6 +18,8 @@ var _is_frozen := false
 var _frozen_scene: Node = null
 var _saved_scene_process_mode: int = Node.PROCESS_MODE_INHERIT
 var _last_mouse_pos := Vector2.ZERO
+var _dispatching_event: InputEvent = null
+var _event_reached_viewport := false
 
 
 func _init() -> void:
@@ -38,7 +40,16 @@ func _restore_override_cfg() -> void:
 	var bak_abs := ProjectSettings.globalize_path("res://.godot/mcp/override.cfg.bak")
 	var override_abs := ProjectSettings.globalize_path("res://override.cfg")
 	if FileAccess.file_exists(bak_abs):
-		DirAccess.rename_absolute(bak_abs, override_abs)
+		# Windows MoveFileW fails if destination exists; remove transient file before rename.
+		if FileAccess.file_exists(override_abs):
+			DirAccess.remove_absolute(override_abs)
+		if DirAccess.rename_absolute(bak_abs, override_abs) != OK:
+			var raw := FileAccess.get_file_as_bytes(bak_abs)
+			var out := FileAccess.open(override_abs, FileAccess.WRITE)
+			if out != null:
+				out.store_buffer(raw)
+				out.close()
+				DirAccess.remove_absolute(bak_abs)
 		return
 	if FileAccess.file_exists(override_abs):
 		var content := FileAccess.get_file_as_string(override_abs)
@@ -164,7 +175,7 @@ func _ready() -> void:
 	_drain_logger()
 	var cs_after := get_tree().current_scene
 	var scene_path := cs_after.scene_file_path if (cs_after != null and is_instance_valid(cs_after)) else ""
-	if scene_path.is_empty():
+	if scene_path.is_empty() and not ("--scene" in OS.get_cmdline_args()):
 		scene_path = str(ProjectSettings.get_setting("application/run/main_scene", ""))
 	_send_json({
 		"type": "hello",
@@ -414,13 +425,30 @@ func _find_canvas_item(target: String) -> CanvasItem:
 	return text_match
 
 
+func _input(event: InputEvent) -> void:
+	if _dispatching_event != null and event == _dispatching_event:
+		_event_reached_viewport = true
+
+
+func _dispatch_input(ev: InputEvent) -> void:
+	_dispatching_event = ev
+	_event_reached_viewport = false
+	Input.parse_input_event(ev)
+	Input.flush_buffered_events()
+	var reached := _event_reached_viewport
+	_dispatching_event = null
+	# Xvfb and unfocused background windows drop DisplayServer key dispatch; push directly to root once.
+	if not reached and get_tree() != null and get_tree().root != null:
+		get_tree().root.push_input(ev)
+
+
 func _emit_mouse_motion(pos: Vector2) -> void:
 	var ev := InputEventMouseMotion.new()
 	ev.position = pos
 	ev.global_position = pos
 	ev.relative = pos - _last_mouse_pos
 	_last_mouse_pos = pos
-	Input.parse_input_event(ev)
+	_dispatch_input(ev)
 
 
 func _emit_mouse_button(btn_idx: int, pos: Vector2, pressed: bool) -> void:
@@ -429,7 +457,7 @@ func _emit_mouse_button(btn_idx: int, pos: Vector2, pressed: bool) -> void:
 	ev.pressed = pressed
 	ev.position = pos
 	ev.global_position = pos
-	Input.parse_input_event(ev)
+	_dispatch_input(ev)
 
 
 func _emit_key(code: Key, unicode_val: int, pressed: bool) -> void:
@@ -438,7 +466,7 @@ func _emit_key(code: Key, unicode_val: int, pressed: bool) -> void:
 	ev.physical_keycode = code
 	ev.unicode = unicode_val
 	ev.pressed = pressed
-	Input.parse_input_event(ev)
+	_dispatch_input(ev)
 
 
 func _emit_action(action_name: StringName, pressed: bool) -> void:
@@ -446,7 +474,7 @@ func _emit_action(action_name: StringName, pressed: bool) -> void:
 	ev.action = action_name
 	ev.pressed = pressed
 	ev.strength = 1.0 if pressed else 0.0
-	Input.parse_input_event(ev)
+	_dispatch_input(ev)
 
 
 func _release_list(items: Array) -> void:

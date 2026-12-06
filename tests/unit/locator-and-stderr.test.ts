@@ -1,6 +1,8 @@
 import { describe, it, expect } from "vitest";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import { parseGodotVersion, buildGodotEnv, resolveGdscriptAssetPath, locateGodot } from "../../src/godot/locator.js";
 import { parseGodotStderr, runGodotHeadless } from "../../src/godot/runner.js";
 import { createTempGodotProject } from "../helpers/fixture-project.js";
@@ -59,12 +61,20 @@ describe("parseGodotStderr", () => {
 
 describe("buildGodotEnv & resolveGdscriptAssetPath", () => {
   it("provides a writable HOME/XDG dir when Godot config dir is unwritable", async () => {
-    const { env, tempHome } = await buildGodotEnv({ HOME: "/nonexistent_readonly_home_12345" });
+    const blockerDir = await fsp.mkdtemp(path.join(os.tmpdir(), "godot-mcp-blocker-"));
+    const blockerFile = path.join(blockerDir, "not-a-dir");
+    await fsp.writeFile(blockerFile, "x");
+    const { env, tempHome } = await buildGodotEnv({
+      HOME: blockerFile,
+      APPDATA: path.join(blockerFile, "Roaming"),
+      XDG_CONFIG_HOME: path.join(blockerFile, "config"),
+    });
     try {
-      expect(env.HOME).not.toBe("/nonexistent_readonly_home_12345");
+      expect(env.HOME).not.toBe(blockerFile);
       expect(fs.existsSync(env.HOME!)).toBe(true);
     } finally {
       if (tempHome) await fsp.rm(tempHome, { recursive: true, force: true });
+      await fsp.rm(blockerDir, { recursive: true, force: true });
     }
   });
 

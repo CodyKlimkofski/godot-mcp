@@ -182,13 +182,24 @@ export async function locateGodot(explicitPath?: string): Promise<GodotBinaryInf
   } else if (process.platform === "win32") {
     candidates.push(
       "C:\\Program Files\\Godot\\Godot.exe",
-      path.join(process.env.LOCALAPPDATA || "", "Programs", "Godot", "Godot.exe"),
+      path.join(os.homedir(), "scoop", "apps", "godot", "current", "godot.exe"),
     );
+    if (process.env.LOCALAPPDATA) {
+      candidates.push(path.join(process.env.LOCALAPPDATA, "Programs", "Godot", "Godot.exe"));
+    }
   }
 
   const seen = new Set<string>();
   const errors: string[] = [];
-  for (const candidate of candidates) {
+  for (const rawCandidate of candidates) {
+    let candidate = rawCandidate;
+    if (process.platform === "win32" && /_console\.exe$/i.test(candidate)) {
+      // Prefer the direct Godot binary over the console wrapper so spawn() tracks the real PID.
+      const direct = candidate.replace(/_console\.exe$/i, ".exe");
+      if (fsSync.existsSync(direct)) {
+        candidate = direct;
+      }
+    }
     if (!candidate || seen.has(candidate)) continue;
     seen.add(candidate);
     if (!fsSync.existsSync(candidate)) continue;

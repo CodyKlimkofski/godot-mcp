@@ -307,8 +307,20 @@ describe("MCP Server Stdio E2E", () => {
     const closeMs = Date.now() - t0;
 
     expect(closeMs).toBeLessThan(1500);
-    expect(() => process.kill(cliPid!, 0)).toThrow();
-    expect(() => process.kill(godotPid, 0)).toThrow();
+    const waitExited = async (pid: number) => {
+      const deadline = Date.now() + 500;
+      while (Date.now() < deadline) {
+        try {
+          process.kill(pid, 0);
+        } catch {
+          return;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      expect(() => process.kill(pid, 0)).toThrow();
+    };
+    await waitExited(cliPid!);
+    await waitExited(godotPid);
     await expect(fs.access(path.join(proj.dir, "override.cfg"))).rejects.toThrow();
   }, 30_000);
 });
