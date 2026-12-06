@@ -3,10 +3,8 @@ require "language/node"
 class GodotMcp < Formula
   desc "Zero-setup Godot 4.x MCP server for authoring and playtesting"
   homepage "https://github.com/CodyKlimkofski/godot-mcp"
-  # Placeholder tarball URL and SHA-256: replace with the published npm tarball
-  # URL and SHA-256 printed by .github/workflows/release.yml when cutting a release tag.
   url "https://registry.npmjs.org/@codyklim/godot-mcp/-/godot-mcp-0.1.0.tgz"
-  sha256 "0000000000000000000000000000000000000000000000000000000000000000"
+  sha256 "72bb13dc3d65ed740a10def3946775db14652168d65cfa01383c241a37467678"
   license "MIT"
 
   depends_on "node"
