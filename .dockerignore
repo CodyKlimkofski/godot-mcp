@@ -1,0 +1,9 @@
+.git
+.github
+node_modules
+dist
+docs
+tests
+Formula
+*.tgz
+.DS_Store
