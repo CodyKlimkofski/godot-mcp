@@ -119,6 +119,10 @@ args = ["-y", "@codyklim/godot-mcp"]
 | `game_logs` | Read and optionally clear buffered structured `error` / `log` / `stderr` diagnostics | `clear?`, `sinceSeq?`, `kinds?` |
 | `game_stop` | Stop the active game session, verify `override.cfg` cleanup, and return final diagnostics | *(none)* |
 
+## Roadmap
+
+See [ROADMAP.md](ROADMAP.md) for planned milestones from `0.2.0` through `1.0.0`.
+
 ## License
 
 MIT — see [LICENSE](LICENSE).
