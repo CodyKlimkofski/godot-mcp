@@ -1,0 +1,395 @@
+import fs from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
+import type { DiagnosticItem, GodotBinaryInfo } from "../types.js";
+import { resolveGdscriptAssetPath } from "./locator.js";
+import { runGodotHeadless } from "./runner.js";
+
+export interface ProjectAutoload {
+  path: string;
+  singleton: boolean;
+}
+
+export interface ProjectInputAction {
+  name: string;
+  deadzone?: number;
+  events: string[];
+}
+
+export interface ProjectInfoResult {
+  projectPath: string;
+  godotVersion: string;
+  name: string;
+  mainScene: string | null;
+  viewport: { width: number; height: number };
+  renderer: string;
+  autoloads: Record<string, ProjectAutoload>;
+  inputActions: ProjectInputAction[];
+  scenes: string[];
+  scripts: string[];
+}
+
+async function fileExists(filePath: string): Promise<boolean> {
+  try {
+    const stat = await fs.stat(filePath);
+    return stat.isFile();
+  } catch {
+    return false;
+  }
+}
+
+export async function resolveProjectPath(
+  explicitPath?: string,
+  cwd: string = process.cwd(),
+): Promise<string> {
+  if (explicitPath) {
+    const target = path.resolve(cwd, explicitPath);
+    if (path.basename(target) === "project.godot" && (await fileExists(target))) {
+      return path.dirname(target);
+    }
+    if (await fileExists(path.join(target, "project.godot"))) {
+      return target;
+    }
+    throw new Error(`No project.godot found at ${target}`);
+  }
+
+  let dir = path.resolve(cwd);
+  while (true) {
+    if (await fileExists(path.join(dir, "project.godot"))) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+
+  throw new Error(`No project.godot found in ${cwd} or any parent directory`);
+}
+
+function unquote(value: string | undefined): string | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function delimiterBalance(text: string): { depth: number; inString: boolean } {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inString) {
+      if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{" || ch === "[" || ch === "(") depth++;
+    else if (ch === "}" || ch === "]" || ch === ")") depth = Math.max(0, depth - 1);
+  }
+  return { depth, inString };
+}
+
+function parseProjectGodot(content: string): Record<string, Record<string, string>> {
+  const sections: Record<string, Record<string, string>> = {};
+  let currentSection = "";
+  let pendingKey: string | null = null;
+  let pendingVal = "";
+
+  const flushPending = () => {
+    if (pendingKey === null) return;
+    if (!sections[currentSection]) sections[currentSection] = {};
+    sections[currentSection][pendingKey] = pendingVal.trim();
+    pendingKey = null;
+    pendingVal = "";
+  };
+
+  for (const rawLine of content.split(/\r?\n/)) {
+    if (pendingKey !== null) {
+      pendingVal += "\n" + rawLine;
+      const state = delimiterBalance(pendingVal);
+      if (state.depth === 0 && !state.inString) {
+        flushPending();
+      }
+      continue;
+    }
+
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith(";") || trimmed.startsWith("#")) {
+      continue;
+    }
+
+    const sectionMatch = /^\[([^\]]+)\]$/.exec(trimmed);
+    if (sectionMatch) {
+      currentSection = sectionMatch[1];
+      continue;
+    }
+
+    const eqIdx = rawLine.indexOf("=");
+    if (eqIdx > 0) {
+      const key = rawLine.slice(0, eqIdx).trim();
+      const val = rawLine.slice(eqIdx + 1).trim();
+      const state = delimiterBalance(val);
+      if (state.depth > 0 || state.inString) {
+        pendingKey = key;
+        pendingVal = val;
+      } else {
+        if (!sections[currentSection]) sections[currentSection] = {};
+        sections[currentSection][key] = val;
+      }
+    }
+  }
+
+  flushPending();
+  return sections;
+}
+
+function splitTopLevelItems(inner: string): string[] {
+  const items: string[] = [];
+  let start = 0;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < inner.length; i++) {
+    const ch = inner[i];
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (inString) {
+      if (ch === "\\") escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === "{" || ch === "[" || ch === "(") depth++;
+    else if (ch === "}" || ch === "]" || ch === ")") depth = Math.max(0, depth - 1);
+    else if (ch === "," && depth === 0) {
+      const piece = inner.slice(start, i).trim();
+      if (piece) items.push(piece);
+      start = i + 1;
+    }
+  }
+  const tail = inner.slice(start).trim();
+  if (tail) items.push(tail);
+  return items;
+}
+
+function parseInputAction(name: string, rawVal: string): ProjectInputAction {
+  const dzMatch = /"deadzone"\s*:\s*([-+]?\d*\.?\d+(?:[eE][-+]?\d+)?)/.exec(rawVal);
+  const deadzone = dzMatch ? Number(dzMatch[1]) : undefined;
+  const eventsMatch = /"events"\s*:\s*\[([\s\S]*)\]/.exec(rawVal);
+  const events = eventsMatch ? splitTopLevelItems(eventsMatch[1]) : [];
+  return {
+    name,
+    ...(deadzone !== undefined && Number.isFinite(deadzone) ? { deadzone } : {}),
+    events,
+  };
+}
+
+async function collectProjectAssets(
+  rootDir: string,
+  relDir = "",
+  out: { scenes: string[]; scripts: string[] } = { scenes: [], scripts: [] },
+): Promise<{ scenes: string[]; scripts: string[] }> {
+  const absDir = relDir ? path.join(rootDir, relDir) : rootDir;
+  const entries = await fs.readdir(absDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (entry.name.startsWith(".")) continue;
+    const relPosix = relDir ? `${relDir}/${entry.name}` : entry.name;
+    if (entry.isDirectory()) {
+      await collectProjectAssets(rootDir, relPosix, out);
+    } else if (entry.isFile()) {
+      if (entry.name.endsWith(".tscn") || entry.name.endsWith(".scn")) {
+        out.scenes.push(`res://${relPosix}`);
+      } else if (entry.name.endsWith(".gd") || entry.name.endsWith(".cs")) {
+        out.scripts.push(`res://${relPosix}`);
+      }
+    }
+  }
+  out.scenes.sort();
+  out.scripts.sort();
+  return out;
+}
+
+async function runSceneOps<T>(
+  godot: GodotBinaryInfo,
+  projectPath: string,
+  request: Record<string, unknown>,
+  timeoutMs = 30_000,
+): Promise<{ result: T | null; run: Awaited<ReturnType<typeof runGodotHeadless>> }> {
+  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "godot-mcp-ops-"));
+  const reqFile = path.join(tmpDir, "req.json");
+  const resFile = path.join(tmpDir, "res.json");
+  try {
+    await fs.writeFile(reqFile, JSON.stringify(request), "utf8");
+    const run = await runGodotHeadless({
+      godot,
+      projectPath,
+      args: ["-s", resolveGdscriptAssetPath("scene_ops.gd")],
+      env: {
+        GODOT_MCP_REQ_FILE: reqFile,
+        GODOT_MCP_RES_FILE: resFile,
+      },
+      timeoutMs,
+    });
+    let result: T | null = null;
+    try {
+      const raw = await fs.readFile(resFile, "utf8");
+      result = JSON.parse(raw) as T;
+    } catch {
+      result = null;
+    }
+    return { result, run };
+  } finally {
+    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+export async function getProjectInfo(
+  godot: GodotBinaryInfo,
+  projectPath: string,
+): Promise<ProjectInfoResult> {
+  const resolvedPath = await resolveProjectPath(projectPath);
+  const projectGodotRaw = await fs.readFile(path.join(resolvedPath, "project.godot"), "utf8");
+  const sections = parseProjectGodot(projectGodotRaw);
+  const assets = await collectProjectAssets(resolvedPath);
+
+  const name = unquote(sections.application?.["config/name"]) ?? path.basename(resolvedPath);
+  let mainScene = unquote(sections.application?.["run/main_scene"]) ?? null;
+  if (mainScene && mainScene.startsWith("uid://")) {
+    const { result } = await runSceneOps<{ ok: boolean; resolved?: Record<string, string> }>(
+      godot,
+      resolvedPath,
+      { op: "resolve_uids", uids: [mainScene] },
+    );
+    mainScene = result?.resolved?.[mainScene] ?? mainScene;
+  }
+
+  const widthRaw = Number(sections.display?.["window/size/viewport_width"]);
+  const heightRaw = Number(sections.display?.["window/size/viewport_height"]);
+  const viewport = {
+    width: Number.isFinite(widthRaw) && widthRaw > 0 ? widthRaw : 1152,
+    height: Number.isFinite(heightRaw) && heightRaw > 0 ? heightRaw : 648,
+  };
+
+  const renderer = unquote(sections.rendering?.["renderer/rendering_method"]) ?? "forward_plus";
+
+  const autoloads: Record<string, ProjectAutoload> = {};
+  for (const [key, rawVal] of Object.entries(sections.autoload ?? {})) {
+    const val = unquote(rawVal) ?? rawVal;
+    const singleton = val.startsWith("*");
+    autoloads[key] = {
+      path: singleton ? val.slice(1) : val,
+      singleton,
+    };
+  }
+
+  const inputActions: ProjectInputAction[] = Object.entries(sections.input ?? {}).map(
+    ([actionName, rawVal]) => parseInputAction(actionName, rawVal),
+  );
+
+  return {
+    projectPath: resolvedPath,
+    godotVersion: godot.version.raw,
+    name,
+    mainScene,
+    viewport,
+    renderer,
+    autoloads,
+    inputActions,
+    scenes: assets.scenes,
+    scripts: assets.scripts,
+  };
+}
+
+function dedupeDiagnostics(items: DiagnosticItem[]): DiagnosticItem[] {
+  const seen = new Set<string>();
+  const out: DiagnosticItem[] = [];
+  for (const item of items) {
+    const key = `${item.severity}|${item.errorType ?? ""}|${item.file ?? ""}|${item.line ?? ""}|${item.message}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(item);
+  }
+  return out;
+}
+
+export async function runProjectDiagnostics(
+  godot: GodotBinaryInfo,
+  projectPath: string,
+  opts?: { runImport?: boolean; scriptsOnly?: boolean },
+): Promise<{ ok: boolean; diagnostics: DiagnosticItem[]; checkedFiles: number }> {
+  const resolvedPath = await resolveProjectPath(projectPath);
+  const diagnostics: DiagnosticItem[] = [];
+
+  if (opts?.runImport) {
+    const importRun = await runGodotHeadless({
+      godot,
+      projectPath: resolvedPath,
+      args: ["--import", "--quit"],
+      timeoutMs: 60_000,
+    });
+    diagnostics.push(...importRun.diagnostics);
+  }
+
+  const assets = await collectProjectAssets(resolvedPath);
+  const gdScripts = assets.scripts.filter((s) => s.endsWith(".gd"));
+  const pathsToCheck = opts?.scriptsOnly ? gdScripts : [...gdScripts, ...assets.scenes];
+
+  if (pathsToCheck.length === 0) {
+    const deduped = dedupeDiagnostics(diagnostics);
+    return {
+      ok: !deduped.some((d) => d.severity === "error"),
+      diagnostics: deduped,
+      checkedFiles: 0,
+    };
+  }
+
+  const { result, run } = await runSceneOps<{
+    ok: boolean;
+    checkedFiles?: number;
+    failedPaths?: string[];
+    error?: string;
+  }>(godot, resolvedPath, { op: "diagnostics", paths: pathsToCheck }, 60_000);
+
+  diagnostics.push(...run.diagnostics);
+
+  for (const failedPath of result?.failedPaths ?? []) {
+    if (!diagnostics.some((d) => d.severity === "error" && d.file === failedPath)) {
+      diagnostics.push({
+        kind: "error",
+        severity: "error",
+        source: "stderr",
+        errorType: failedPath.endsWith(".gd") ? "script" : "error",
+        message: `Failed to load resource ${failedPath}`,
+        file: failedPath,
+      });
+    }
+  }
+
+  if ((run.timedOut || run.exitCode !== 0 || !result?.ok) && !diagnostics.some((d) => d.severity === "error")) {
+    diagnostics.push({
+      kind: "error",
+      severity: "error",
+      source: "stderr",
+      errorType: "error",
+      message: result?.error ?? (run.timedOut ? "Godot diagnostics timed out" : `Godot exited with code ${run.exitCode}`),
+    });
+  }
+
+  const deduped = dedupeDiagnostics(diagnostics);
+  const ok = !run.timedOut && run.exitCode === 0 && !deduped.some((d) => d.severity === "error");
+  return {
+    ok,
+    diagnostics: deduped,
+    checkedFiles: result?.checkedFiles ?? pathsToCheck.length,
+  };
+}
