@@ -16,7 +16,7 @@ jobs:
       GODOT_VERSION: "4.5.1-stable"
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: actions/setup-node@v4
         with:
