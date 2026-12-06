@@ -46,6 +46,11 @@ jobs:
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          if npm view "@codyklim/godot-mcp@${VERSION}" version >/dev/null 2>&1; then
+            echo "@codyklim/godot-mcp@${VERSION} is already published on npm; skipping publish."
+            exit 0
+          fi
           # Use NPM_TOKEN when configured; otherwise use npm OIDC Trusted Publishing via id-token.
           if [ -n "${NPM_TOKEN:-}" ]; then
             printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" >> ~/.npmrc

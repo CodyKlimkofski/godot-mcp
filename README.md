@@ -1,5 +1,7 @@
 # godot-mcp
 
+[![Glama Score](https://glama.ai/mcp/servers/CodyKlimkofski/godot-mcp/badges/score.svg)](https://glama.ai/mcp/servers/CodyKlimkofski/godot-mcp)
+
 Zero-setup Godot 4.x MCP server for scene authoring, cached ClassDB docs, headless diagnostics, and deterministic TAS-style game playtesting.
 
 ![godot-mcp demo: ClassDB docs, atomic 3D scene authoring, mid-air ScriptBacktrace capture, and native 2x2 filmstrip playtesting](https://raw.githubusercontent.com/CodyKlimkofski/godot-mcp/main/docs/demo.gif)
