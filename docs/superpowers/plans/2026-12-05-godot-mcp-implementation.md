@@ -23,6 +23,13 @@
 - **Non-Pause-Clobbering Freeze:** World freeze sets `current_scene.process_mode = Node.PROCESS_MODE_DISABLED` and `PhysicsServer2D/3D.set_active(false)` while `_GodotMcpPilot` stays `Node.PROCESS_MODE_ALWAYS`; `get_tree().paused` is never mutated.
 - **Dual-Mode Asset Resolution:** `resolveGdscriptAssetPath(filename)` resolves `src/gdscript/<filename>` under Vitest/tsx and `dist/gdscript/<filename>` in bundled `tsup` output.
 
+### Ponytail Engineering Contract (`full` mode — mandatory for coordinator & all subagents)
+- **Smallest complete change:** Solve the whole task (including tests, exports, and callers) with the least new code. No unrequested options, wrappers, abstractions, or "for later" hooks; name anything intentionally skipped in 1 line in your report.
+- **Stdlib & engine built-ins first:** Use Node built-ins and Godot 4 built-ins (`ConfigFile`, `PackedScene`, `ResourceSaver`, `Image.resize`/`blit_rect`, `StreamPeerTCP`, `JSON`, `OS.add_logger`). Never add dependencies beyond `@modelcontextprotocol/sdk` and `zod`.
+- **Comments & shortcuts:** Comment *only* the `why` the code cannot show, in one line. Any deliberate shortcut with a known limit MUST carry `// shortcut: <the limit>, <when to upgrade>` (TS) or `# shortcut: <the limit>, <when to upgrade>` (GDScript).
+- **Never cut:** Trust-boundary validation (`zod`, path checks), `127.0.0.1`-only socket binding, `override.cfg` backup/restore safety, process/socket timeouts, and required tests.
+- **Report footer:** End every subagent report with 1–2 lines: what you skipped or did not check, and any risk the controller/user must know.
+
 ## Review Focus
 
 1. **Fatal GDScript syntax error in main scene/Autoload at `game_launch`:** Launch must fail fast on child exit instead of waiting for the full handshake timeout, restore `override.cfg`, and return exact `res://` file/line parse diagnostics from `stderr` (pinned in Task 5).
@@ -39,6 +46,7 @@ This plan is structured for `superpowers:subagent-driven-development`:
 - Work happens in an isolated git worktree branch (never directly on `main` without explicit consent).
 - Each task touches a focused set of 2–4 files and exposes explicit `Consumes` / `Produces` TypeScript & protocol contracts so a fresh implementer subagent needs only its extracted task brief (`scripts/task-brief`), never accumulated session history.
 - Every task passes a two-part Task Reviewer gate (Spec Compliance + Code Quality) before the next task starts.
+- Both the coordinator and all implementer/reviewer subagents operate under `ponytail` (`full` mode): reviewers treat unrequested abstractions, extra wrappers, or config bloat as Spec Compliance `Extra` findings while honoring documented `shortcut:` comments that satisfy spec requirements.
 
 | Task | Scope | Depends On | Recommended Implementer Model | Reviewer Model |
 | --- | --- | --- | --- | --- |
@@ -121,7 +129,13 @@ Create `package.json` with:
 - `"dependencies": { "@modelcontextprotocol/sdk": "^1.24.3", "zod": "^3.25.0" }`
 - `"devDependencies": { "@types/node": "^22.15.0", "tsup": "^8.5.0", "typescript": "^5.8.0", "vitest": "^3.2.0" }`
 
-Install dependencies (`npm install`) and create `tsconfig.json` (`module: "NodeNext"`, `moduleResolution: "NodeNext"`, `target: "ES2022"`, `strict: true`), `tsup.config.ts` (entries `src/cli.ts`, `src/index.ts`, format `["esm"]`, `clean: true`, `dts: true`, `onSuccess` copying `src/gdscript/*.gd` to `dist/gdscript/`), `vitest.config.ts` (`testTimeout: 30000`), `.gitignore`, and `src/types.ts` defining all shared types verbatim (`GodotVersion`, `GodotBinaryInfo`, `DiagnosticItem`, `ScenePatchOp`, `PilotAction`, `UntilCondition`, `StepOptions`, `StepResult`, `NdjsonMessage`).
+Install dependencies (`npm install`) and create `tsconfig.json` (`module: "NodeNext"`, `moduleResolution: "NodeNext"`, `target: "ES2022"`, `strict: true`), `tsup.config.ts` (entries `src/cli.ts`, `src/index.ts`, format `["esm"]`, `clean: true`, `dts: true`, `onSuccess` copying `src/gdscript/*.gd` to `dist/gdscript/`), `vitest.config.ts` (`testTimeout: 30000`), `.gitignore` (preserving existing entries including `.worktrees/` and `.superpowers/`), and `src/types.ts` defining all shared types verbatim:
+- `GodotVersion`: `{ major: number; minor: number; patch: number; status: string; raw: string; supportsLogger: boolean }`
+- `GodotBinaryInfo`: `{ path: string; version: GodotVersion }`
+- `DiagnosticItem`: `{ seq?: number; timestamp?: number; kind: "error" | "log"; severity: "error" | "warning" | "info"; source: "logger" | "stderr" | "stdout"; errorType?: "error" | "warning" | "script" | "shader"; message: string; file?: string; line?: number; function?: string; code?: string; rationale?: string; backtrace?: string }`
+- `ScenePatchOp`: discriminated union for `create_scene`, `add_node`, `modify_node`, `remove_node`, `reparent_node`, `connect_signal`, `disconnect_signal`, `add_collision_shape`
+- `PilotAction`: discriminated union for `{ type: "key", keycode: string, state?: "tap" | "press" | "release" }`, `{ type: "mouse_button", button?: "left" | "right" | "middle", position: { x: number; y: number }, state?: "click" | "press" | "release" }`, `{ type: "mouse_move", position: { x: number; y: number } }`, `{ type: "action", name: string, state?: "tap" | "press" | "release" | "hold" }`, `{ type: "text", text: string }`, `{ type: "click_control", target: string }`, `{ type: "wait", frames?: number, durationMs?: number }`
+- `UntilCondition`, `StepOptions`, `StepResult`, `NdjsonMessage`
 
 - [ ] **Step 2: Write the failing unit test `tests/unit/locator-and-stderr.test.ts`**
 
