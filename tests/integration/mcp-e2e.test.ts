@@ -1,0 +1,271 @@
+import { afterEach, describe, expect, it } from "vitest";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { createTempGodotProject } from "../helpers/fixture-project.js";
+
+const EXPECTED_TOOLS = [
+  "project_info",
+  "godot_api_docs",
+  "project_diagnostics",
+  "project_settings_patch",
+  "scene_inspect",
+  "scene_patch",
+  "run_headless_script",
+  "game_launch",
+  "game_step",
+  "game_screenshot",
+  "game_inspect",
+  "game_eval",
+  "game_logs",
+  "game_stop",
+];
+
+const CLI_PATH = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../dist/cli.js");
+
+function parseJsonText(result: Awaited<ReturnType<Client["callTool"]>>): Record<string, unknown> {
+  const blocks = result.content as Array<{ type: string; text?: string }>;
+  const textBlock = blocks.find((b) => b.type === "text");
+  expect(textBlock?.text).toBeTruthy();
+  return JSON.parse(textBlock!.text!) as Record<string, unknown>;
+}
+
+function hasPngHeader(base64: string): boolean {
+  const buf = Buffer.from(base64, "base64");
+  return (
+    buf.length >= 24 &&
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  );
+}
+
+const cleanups: Array<() => Promise<void>> = [];
+afterEach(async () => {
+  while (cleanups.length) {
+    await cleanups.pop()!();
+  }
+});
+
+describe("MCP Server Stdio E2E", () => {
+  it("lists exact 14 tools, handles errors cleanly, and runs author -> validate -> launch -> step -> logs -> stop", async () => {
+    const proj = await createTempGodotProject({
+      "ui.gd": [
+        "extends Control",
+        "var clicks := 0",
+        "func _on_play_pressed() -> void:",
+        "\tclicks += 1",
+        '\tprint("PLAY_CLICKED")',
+        "",
+      ].join("\n"),
+    });
+    cleanups.push(proj.cleanup);
+
+    const env = Object.fromEntries(
+      Object.entries(process.env).filter((entry): entry is [string, string] => entry[1] !== undefined),
+    );
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [CLI_PATH, "--project", proj.dir],
+      env,
+      stderr: "pipe",
+    });
+    const client = new Client({ name: "mcp-e2e-client", version: "1.0.0" });
+    cleanups.push(async () => {
+      await client.close().catch(() => {});
+      await transport.close().catch(() => {});
+    });
+
+    await client.connect(transport);
+
+    const listed = await client.listTools();
+    const toolNames = listed.tools.map((t) => t.name).sort();
+    expect(toolNames).toEqual([...EXPECTED_TOOLS].sort());
+    expect(listed.tools).toHaveLength(14);
+
+    // Invalid path returns isError: true without crashing the MCP server.
+    const badInspect = await client.callTool({
+      name: "scene_inspect",
+      arguments: { scenePath: "../outside.tscn" },
+    });
+    expect(badInspect.isError).toBe(true);
+
+    // Author a UI scene with a Button and signal connection.
+    const patchRes = parseJsonText(
+      await client.callTool({
+        name: "scene_patch",
+        arguments: {
+          scenePath: "res://main.tscn",
+          ops: [
+            { op: "create_scene", rootType: "Control", rootName: "Main", scriptPath: "res://ui.gd" },
+            {
+              op: "add_node",
+              parentPath: ".",
+              name: "PlayBtn",
+              type: "Button",
+              properties: {
+                text: "Play",
+                position: { x: 40, y: 40 },
+                size: { x: 140, y: 48 },
+              },
+            },
+            {
+              op: "connect_signal",
+              fromPath: "PlayBtn",
+              signal: "pressed",
+              toPath: ".",
+              method: "_on_play_pressed",
+            },
+          ],
+        },
+      }),
+    );
+    expect(patchRes.ok).toBe(true);
+    expect(patchRes.appliedOps).toBe(3);
+
+    const settingsRes = parseJsonText(
+      await client.callTool({
+        name: "project_settings_patch",
+        arguments: {
+          set: { "application/run/main_scene": "res://main.tscn" },
+        },
+      }),
+    );
+    expect(settingsRes.ok).toBe(true);
+
+    const infoRes = parseJsonText(
+      await client.callTool({
+        name: "project_info",
+        arguments: {},
+      }),
+    );
+    expect(infoRes.mainScene).toBe("res://main.tscn");
+
+    const inspected = parseJsonText(
+      await client.callTool({
+        name: "scene_inspect",
+        arguments: { scenePath: "res://main.tscn" },
+      }),
+    );
+    expect((inspected.root as { name: string }).name).toBe("Main");
+
+    const headlessRes = parseJsonText(
+      await client.callTool({
+        name: "run_headless_script",
+        arguments: { code: "return 40 + 2" },
+      }),
+    );
+    expect(headlessRes.ok).toBe(true);
+    expect(headlessRes.result).toBe(42);
+
+    const docsRes = parseJsonText(
+      await client.callTool({
+        name: "godot_api_docs",
+        arguments: { className: "Button", member: "pressed" },
+      }),
+    );
+    expect(docsRes.found).toBe(true);
+
+    const diagRes = parseJsonText(
+      await client.callTool({
+        name: "project_diagnostics",
+        arguments: {},
+      }),
+    );
+    expect(diagRes.ok).toBe(true);
+
+    const launchRes = parseJsonText(
+      await client.callTool({
+        name: "game_launch",
+        arguments: {
+          resolution: { width: 320, height: 240 },
+          startPaused: true,
+        },
+      }),
+    );
+    expect(launchRes.ok).toBe(true);
+    expect(launchRes.paused).toBe(true);
+
+    // Verify override.cfg stays absent while game runs.
+    await expect(fs.access(path.join(proj.dir, "override.cfg"))).rejects.toThrow();
+
+    const shotCall = await client.callTool({
+      name: "game_screenshot",
+      arguments: { maxWidth: 320 },
+    });
+    const shotBlocks = shotCall.content as Array<{ type: string; data?: string; mimeType?: string; text?: string }>;
+    expect(shotBlocks[0]?.type).toBe("image");
+    expect(shotBlocks[0]?.mimeType).toBe("image/png");
+    expect(hasPngHeader(shotBlocks[0]?.data ?? "")).toBe(true);
+    const shotMeta = parseJsonText(shotCall);
+    expect(shotMeta.width).toBeGreaterThan(0);
+
+    const stepCall = await client.callTool({
+      name: "game_step",
+      arguments: {
+        actions: [{ type: "click_control", target: "PlayBtn" }],
+        frames: 4,
+        capture: "filmstrip",
+        filmstripFrames: 4,
+      },
+    });
+    const stepBlocks = stepCall.content as Array<{ type: string; data?: string; mimeType?: string; text?: string }>;
+    expect(stepBlocks[0]?.type).toBe("image");
+    expect(stepBlocks[0]?.mimeType).toBe("image/png");
+    expect(hasPngHeader(stepBlocks[0]?.data ?? "")).toBe(true);
+    const stepMeta = parseJsonText(stepCall);
+    expect(stepMeta.ok).toBe(true);
+    expect(stepMeta.paused).toBe(true);
+    expect(stepMeta.framesAdvanced).toBeGreaterThanOrEqual(4);
+
+    const evalRes = parseJsonText(
+      await client.callTool({
+        name: "game_eval",
+        arguments: { code: "return get_tree().current_scene.clicks" },
+      }),
+    );
+    expect(evalRes.ok).toBe(true);
+    expect(evalRes.result).toBe(1);
+
+    const liveInspect = parseJsonText(
+      await client.callTool({
+        name: "game_inspect",
+        arguments: { includeControls: true, includePerformance: true },
+      }),
+    );
+    expect(liveInspect).toHaveProperty("controls");
+    expect(liveInspect).toHaveProperty("performance");
+
+    // Unknown schema argument returns clean isError: true without crashing.
+    const badSchema = await client.callTool({
+      name: "game_logs",
+      arguments: { unknownField: true },
+    });
+    expect(badSchema.isError).toBe(true);
+
+    const logsRes = parseJsonText(
+      await client.callTool({
+        name: "game_logs",
+        arguments: {},
+      }),
+    );
+    const entries = logsRes.entries as Array<{ message: string }>;
+    expect(entries.some((e) => e.message.includes("PLAY_CLICKED"))).toBe(true);
+
+    const stopRes = parseJsonText(
+      await client.callTool({
+        name: "game_stop",
+        arguments: {},
+      }),
+    );
+    expect(stopRes.ok).toBe(true);
+    await expect(fs.access(path.join(proj.dir, "override.cfg"))).rejects.toThrow();
+  }, 60_000);
+});
