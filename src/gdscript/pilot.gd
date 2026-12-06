@@ -28,7 +28,7 @@ func _init() -> void:
 
 func _exit_tree() -> void:
 	if _logger != null and OS.has_method("remove_logger"):
-		OS.remove_logger(_logger)
+		OS.call("remove_logger", _logger)
 		_logger = null
 	if _peer != null:
 		_peer.disconnect_from_host()
@@ -120,8 +120,8 @@ func _log_message(message: String, error: bool) -> void:
 	scr.source_code = src
 	if scr.reload() == OK:
 		_logger = scr.new(_mutex, _log_queue)
-		if _logger != null:
-			OS.add_logger(_logger)
+		if _logger != null and OS.has_method("add_logger"):
+			OS.call("add_logger", _logger)
 
 
 func _ready() -> void:
@@ -173,12 +173,23 @@ func _ready() -> void:
 	})
 
 
+func _sync_freeze_if_needed() -> void:
+	if not _want_freeze:
+		return
+	var cs := get_tree().current_scene
+	if not _is_frozen or (_frozen_scene != null and not is_instance_valid(_frozen_scene)) or cs != _frozen_scene:
+		_freeze_world()
+
+
+func _physics_process(_delta: float) -> void:
+	_sync_freeze_if_needed()
+
+
 func _process(_delta: float) -> void:
 	if not _connected:
 		return
 	_drain_logger()
-	if _want_freeze and not _is_frozen:
-		_freeze_world()
+	_sync_freeze_if_needed()
 	_poll_socket()
 	if not _handling_cmd and not _cmd_queue.is_empty():
 		_drain_cmd_queue()
@@ -310,6 +321,8 @@ func _dispatch_request(msg: Dictionary) -> void:
 
 func _freeze_world() -> void:
 	var cs := get_tree().current_scene
+	if _frozen_scene != null and not is_instance_valid(_frozen_scene):
+		_frozen_scene = null
 	if cs != null and is_instance_valid(cs):
 		if _frozen_scene != cs:
 			if _frozen_scene != null and is_instance_valid(_frozen_scene):

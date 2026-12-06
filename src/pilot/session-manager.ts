@@ -60,18 +60,23 @@ function isFatalStartupDiagnostic(item: DiagnosticItem): boolean {
 
 function mergeDiagnostics(loggerItems: DiagnosticItem[], stderrItems: DiagnosticItem[]): DiagnosticItem[] {
   const merged = [...loggerItems];
-  const seen = new Set(
-    loggerItems.map((d) => `${d.file ?? ""}|${d.line ?? ""}|${d.code ?? d.message}`),
-  );
+  const seen = new Set<string>();
+  for (const d of loggerItems) {
+    seen.add(`${d.file ?? ""}|${d.line ?? ""}|${d.message}`);
+    if (d.code) {
+      seen.add(`${d.file ?? ""}|${d.line ?? ""}|${d.code}`);
+    }
+  }
   for (const item of stderrItems) {
     const key = `${item.file ?? ""}|${item.line ?? ""}|${item.message}`;
     if (seen.has(key)) continue;
-    // Prefer richer logger entries when stderr duplicates the same file/line error.
-    const dupByLocation =
-      item.file &&
-      item.line &&
-      loggerItems.some((l) => l.file === item.file && l.line === item.line);
-    if (dupByLocation) continue;
+    // Prefer richer logger entries when stderr duplicates the same file/line error or unlocated message.
+    const dupByLogger = loggerItems.some((l) =>
+      item.file && item.line
+        ? l.file === item.file && l.line === item.line
+        : !item.file && l.message === item.message,
+    );
+    if (dupByLogger) continue;
     seen.add(key);
     merged.push(item);
   }
@@ -228,6 +233,7 @@ export class GameSessionManager {
   async step(opts: StepOptions): Promise<StepResult> {
     const server = this.requireActiveServer();
     const beforeSeq = this.latestLoggerSeq();
+    const beforeStderrLen = this.stderrBuffer.length;
     const timeoutMs =
       opts.timeoutMs ??
       Math.max(10_000, (opts.durationMs ?? 0) + (opts.until?.timeoutMs ?? 0) + 5_000);
@@ -240,7 +246,7 @@ export class GameSessionManager {
     this.paused = Boolean(res.paused);
     return {
       ...res,
-      diagnostics: server.getLogs({ sinceSeq: beforeSeq }).entries,
+      diagnostics: await this.collectDiagnosticsSince(beforeSeq, beforeStderrLen),
     };
   }
 
@@ -264,12 +270,13 @@ export class GameSessionManager {
   ): Promise<{ ok: boolean; result: unknown; diagnostics: DiagnosticItem[] }> {
     const server = this.requireActiveServer();
     const beforeSeq = this.latestLoggerSeq();
+    const beforeStderrLen = this.stderrBuffer.length;
     const res = await server.request<{ ok: boolean; result: unknown; error?: string }>(
       "eval",
       { code },
       timeoutMs,
     );
-    const diagnostics = server.getLogs({ sinceSeq: beforeSeq }).entries;
+    const diagnostics = await this.collectDiagnosticsSince(beforeSeq, beforeStderrLen);
     if (!res.ok && res.error && !diagnostics.some((d) => d.severity === "error")) {
       diagnostics.push({
         kind: "error",
@@ -338,6 +345,20 @@ export class GameSessionManager {
     if (!this.server) return 0;
     const entries = this.server.getLogs().entries;
     return entries.length ? (entries[entries.length - 1].seq ?? 0) : 0;
+  }
+
+  private async collectDiagnosticsSince(
+    beforeSeq: number,
+    beforeStderrLen: number,
+  ): Promise<DiagnosticItem[]> {
+    // Let already-written stderr pipe chunks drain in this poll turn before slicing.
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    const loggerItems = this.server ? this.server.getLogs({ sinceSeq: beforeSeq }).entries : [];
+    if (this.stderrBuffer.length <= beforeStderrLen) {
+      return loggerItems;
+    }
+    const stderrItems = parseGodotStderr(this.stderrBuffer.slice(beforeStderrLen));
+    return mergeDiagnostics(loggerItems, stderrItems);
   }
 
   private collectAllDiagnostics(): DiagnosticItem[] {

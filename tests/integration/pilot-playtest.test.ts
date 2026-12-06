@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
-import { locateGodot } from "../../src/godot/locator.js";
+import { locateGodot, resolveGdscriptAssetPath } from "../../src/godot/locator.js";
 import { GameSessionManager } from "../../src/pilot/session-manager.js";
 import { createTempGodotProject } from "../helpers/fixture-project.js";
 
@@ -493,5 +493,118 @@ describe("Pilot playtest & GameSessionManager (live Godot)", () => {
     expect(session.isRunning()).toBe(false);
     expect(fs.existsSync(path.join(proj.dir, "override.cfg"))).toBe(false);
     expect(stopRes.diagnostics.some((d) => d.message.includes("pre_hang_error"))).toBe(true);
+  });
+
+  it("avoids static OS logger calls, re-freezes switched scenes, and merges stderr in step/eval", async () => {
+    const pilotSrc = await fsp.readFile(resolveGdscriptAssetPath("pilot.gd"), "utf8");
+    expect(pilotSrc).not.toMatch(/\bOS\.(?:add_logger|remove_logger)\b/);
+
+    const godot = await locateGodot();
+    const tickScript = [
+      "extends Node",
+      "var process_ticks := 0",
+      "var physics_ticks := 0",
+      "var emit_step_err := false",
+      "func _process(_delta: float) -> void:",
+      "\tprocess_ticks += 1",
+      "func _physics_process(_delta: float) -> void:",
+      "\tphysics_ticks += 1",
+      "\tif emit_step_err:",
+      "\t\temit_step_err = false",
+      '\t\tpush_error("stderr_step_boom")',
+      "",
+    ].join("\n");
+
+    const proj = await createTempGodotProject({
+      "project.godot": [
+        "config_version=5",
+        "",
+        "[application]",
+        'config/name="SceneSwitchAndStderrTest"',
+        'run/main_scene="res://main.tscn"',
+        "",
+        "[rendering]",
+        'renderer/rendering_method="gl_compatibility"',
+        'renderer/rendering_method.mobile="gl_compatibility"',
+        "",
+      ].join("\n"),
+      "main.gd": tickScript,
+      "next.gd": tickScript,
+      "main.tscn": [
+        "[gd_scene load_steps=2 format=3]",
+        '[ext_resource type="Script" path="res://main.gd" id="1"]',
+        '[node name="Main" type="Node"]',
+        'script = ExtResource("1")',
+        "",
+      ].join("\n"),
+      "next.tscn": [
+        "[gd_scene load_steps=2 format=3]",
+        '[ext_resource type="Script" path="res://next.gd" id="1"]',
+        '[node name="Next" type="Node"]',
+        'script = ExtResource("1")',
+        "",
+      ].join("\n"),
+    });
+    cleanups.push(proj.cleanup);
+
+    const session = new GameSessionManager();
+    cleanups.push(async () => {
+      if (session.isRunning()) await session.stop();
+    });
+
+    const launchRes = await session.launch(godot, {
+      projectPath: proj.dir,
+      startPaused: true,
+      resolution: { width: 320, height: 240 },
+      extraArgs: ["--audio-driver", "Dummy"],
+    });
+    expect(launchRes.ok).toBe(true);
+    expect(launchRes.paused).toBe(true);
+
+    // Switching scenes while frozen must automatically freeze the newly entered current_scene.
+    const switchRes = await session.eval('get_tree().change_scene_to_file("res://next.tscn")');
+    expect(switchRes.ok).toBe(true);
+
+    await new Promise((r) => setTimeout(r, 150));
+    const nextState = await session.eval(
+      "var cs = get_tree().current_scene\nreturn [cs.scene_file_path, cs.process_ticks, cs.physics_ticks]",
+    );
+    expect(nextState.ok).toBe(true);
+    expect(nextState.result).toEqual(["res://next.tscn", 0, 0]);
+
+    const stepNext = await session.step({ frames: 3, capture: "none", freezeAfter: true });
+    expect(stepNext.ok).toBe(true);
+    expect(stepNext.paused).toBe(true);
+    const afterStepTicks = await session.eval("return get_tree().current_scene.physics_ticks");
+    expect(Number(afterStepTicks.result)).toBeGreaterThanOrEqual(3);
+
+    // Disable Logger to verify Godot 4.0-4.4 stderr fallback in eval() and step().
+    await session.eval(
+      'var p = get_tree().root.get_node("_GodotMcpPilot")\nif p._logger != null and OS.has_method("remove_logger"):\n\tOS.call("remove_logger", p._logger)\n\tp._logger = null',
+    );
+    session.getLogs({ clear: true });
+
+    const evalErr = await session.eval('push_error("stderr_eval_boom")');
+    expect(evalErr.ok).toBe(true);
+    expect(
+      evalErr.diagnostics.some(
+        (d) => d.source === "stderr" && d.severity === "error" && d.message.includes("stderr_eval_boom"),
+      ),
+    ).toBe(true);
+
+    await session.eval("get_tree().current_scene.emit_step_err = true");
+    const stepErr = await session.step({ frames: 2, capture: "none" });
+    expect(stepErr.ok).toBe(true);
+    expect(
+      stepErr.diagnostics.some(
+        (d) => d.source === "stderr" && d.severity === "error" && d.message.includes("stderr_step_boom"),
+      ),
+    ).toBe(true);
+
+    // Subsequent clean eval must not re-report prior stderr errors.
+    const cleanEval = await session.eval("return 42");
+    expect(cleanEval.ok).toBe(true);
+    expect(cleanEval.result).toBe(42);
+    expect(cleanEval.diagnostics).toEqual([]);
   });
 });
