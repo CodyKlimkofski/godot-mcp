@@ -69,7 +69,7 @@ AI coding assistants already write and refactor GDScript well, yet Godot develop
 1. **Staging directory:** `<project>/.godot/mcp/` holds staged runtime files (`pilot.gd`, and `override.cfg.bak` if the project already had an `override.cfg`). Godot's standard `.gitignore` ignores `.godot/`, and `EditorFileSystem` skips scanning `.godot/` while `ResourceLoader` still loads `res://.godot/mcp/pilot.gd`.
 2. **Injection (`OverrideInjector`):** Before spawning the game, back up any existing `<project>/override.cfg` to `<project>/.godot/mcp/override.cfg.bak` (byte-for-byte copy), then write `<project>/override.cfg` preserving original contents and appending:
    ```ini
-   # __GODOT_MCP_TRANSIENT__
+   ; __GODOT_MCP_TRANSIENT__
    [autoload]
    _GodotMcpPilot="*res://.godot/mcp/pilot.gd"
    ```
