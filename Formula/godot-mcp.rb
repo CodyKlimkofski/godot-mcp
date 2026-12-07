@@ -3,8 +3,8 @@ require "language/node"
 class GodotMcp < Formula
   desc "Zero-setup Godot 4.x MCP server for authoring and playtesting"
   homepage "https://github.com/CodyKlimkofski/godot-mcp"
-  url "https://registry.npmjs.org/@codyklim/godot-mcp/-/godot-mcp-0.1.2.tgz"
-  sha256 "ab89c85aee4eaf60a9b4bc041c42b7d7d08c0bd8aec399b1a19a9b18d04ad36b"
+  url "https://registry.npmjs.org/@codyklim/godot-mcp/-/godot-mcp-0.2.0.tgz"
+  sha256 "141239136cfaf0d04c4f2d08baea27848230612922da74372739328c0f5fd337"
   license "MIT"
 
   depends_on "node"
