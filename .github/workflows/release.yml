@@ -51,25 +51,29 @@ jobs:
             echo "@codyklim/godot-mcp@${VERSION} is already published on npm; skipping publish."
             exit 0
           fi
-          # Use NPM_TOKEN when configured; otherwise use npm OIDC Trusted Publishing via id-token.
+          # Use NPM_TOKEN when configured; otherwise use npm OIDC Trusted Publishing with provenance.
           if [ -n "${NPM_TOKEN:-}" ]; then
             printf '//registry.npmjs.org/:_authToken=%s\n' "$NPM_TOKEN" >> ~/.npmrc
+            npm publish --access public
+          else
+            npm publish --access public --provenance
           fi
-          npm publish --access public
 
       - name: Compute npm tarball SHA-256 for Homebrew
+        id: tarball
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           TARBALL_URL="https://registry.npmjs.org/@codyklim/godot-mcp/-/godot-mcp-${VERSION}.tgz"
-          for i in 1 2 3 4 5; do
+          for i in 1 2 3 4 5 6 7 8 9 10; do
             if curl -fsSL -o /tmp/godot-mcp.tgz "$TARBALL_URL"; then
               break
             fi
-            sleep 3
+            sleep 5
           done
           SHA256="$(sha256sum /tmp/godot-mcp.tgz | awk '{print $1}')"
-          echo "url \"$TARBALL_URL\""
-          echo "sha256 \"$SHA256\""
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "url=$TARBALL_URL" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
           {
             echo "### Homebrew Formula Bump"
             echo '```ruby'
@@ -77,3 +81,31 @@ jobs:
             echo "sha256 \"$SHA256\""
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Update CodyKlimkofski/homebrew-tap
+        if: ${{ secrets.HOMEBREW_TAP_TOKEN != '' }}
+        env:
+          TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          VERSION: ${{ steps.tarball.outputs.version }}
+          TARBALL_URL: ${{ steps.tarball.outputs.url }}
+          TARBALL_SHA256: ${{ steps.tarball.outputs.sha256 }}
+        run: |
+          git clone "https://x-access-token:${TAP_TOKEN}@github.com/CodyKlimkofski/homebrew-tap.git" /tmp/homebrew-tap
+          cp Formula/godot-mcp.rb /tmp/homebrew-tap/Formula/godot-mcp.rb
+          node -e '
+            const fs = require("fs");
+            const p = "/tmp/homebrew-tap/Formula/godot-mcp.rb";
+            const src = fs.readFileSync(p, "utf8")
+              .replace(/url ".*"/, `url "${process.env.TARBALL_URL}"`)
+              .replace(/sha256 ".*"/, `sha256 "${process.env.TARBALL_SHA256}"`);
+            fs.writeFileSync(p, src, "utf8");
+          '
+          ruby -c /tmp/homebrew-tap/Formula/godot-mcp.rb
+          cd /tmp/homebrew-tap
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git diff --quiet Formula/godot-mcp.rb; then
+            git add Formula/godot-mcp.rb
+            git commit -m "chore: update godot-mcp to ${VERSION}"
+            git push origin main
+          fi

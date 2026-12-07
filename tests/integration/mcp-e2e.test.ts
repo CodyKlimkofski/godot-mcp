@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import fs from "node:fs/promises";
 import path from "node:path";
@@ -337,4 +339,27 @@ describe("MCP Server Stdio E2E", () => {
     await waitExited(godotPid);
     await expect(fs.access(path.join(proj.dir, "override.cfg"))).rejects.toThrow();
   }, 30_000);
+
+  it("runs godot-mcp doctor --json and reports healthy environment or non-zero on bad project", async () => {
+    const execFileAsync = promisify(execFile);
+    const proj = await createTempGodotProject();
+    cleanups.push(proj.cleanup);
+
+    const { stdout } = await execFileAsync(process.execPath, [CLI_PATH, "doctor", "--json", "--project", proj.dir]);
+    const report = JSON.parse(stdout) as {
+      ok: boolean;
+      node: { ok: boolean };
+      godot: { found: boolean; version?: string };
+      project: { found: boolean; projectPath?: string };
+    };
+    expect(report.ok).toBe(true);
+    expect(report.node.ok).toBe(true);
+    expect(report.godot.found).toBe(true);
+    expect(report.project.found).toBe(true);
+    expect(report.project.projectPath).toBe(proj.dir);
+
+    await expect(
+      execFileAsync(process.execPath, [CLI_PATH, "doctor", "--json", "--project", path.join(proj.dir, "missing")]),
+    ).rejects.toMatchObject({ code: 1 });
+  }, 15_000);
 });

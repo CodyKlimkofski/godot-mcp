@@ -349,4 +349,78 @@ describe("SceneService (headless Godot backed)", () => {
     expect(timeoutEval.ok).toBe(false);
     expect(timeoutEval.diagnostics.some((d) => d.severity === "error")).toBe(true);
   });
+
+  it("instances prefab scenes with property/group overrides, editableChildren, and atomic error guards", async () => {
+    const godot = await locateGodot();
+    const proj = await createTempGodotProject({
+      "enemy.gd": 'extends Node2D\n@export var speed := 50\n',
+    });
+    cleanups.push(proj.cleanup);
+
+    // Author a prefab scene first.
+    const prefabRes = await patchScene(godot, proj.dir, "res://prefabs/enemy.tscn", [
+      { op: "create_scene", rootType: "Node2D", rootName: "Enemy", scriptPath: "res://enemy.gd" },
+      { op: "add_node", parentPath: ".", name: "Tag", type: "Label", properties: { text: "Default" } },
+    ]);
+    expect(prefabRes.ok).toBe(true);
+
+    // Instance the prefab into a level scene with overrides and editable children.
+    const levelRes = await patchScene(godot, proj.dir, "res://level.tscn", [
+      { op: "create_scene", rootType: "Node2D", rootName: "Level" },
+      {
+        op: "instance_scene",
+        parentPath: ".",
+        scenePath: "res://prefabs/enemy.tscn",
+        name: "Boss",
+        properties: { position: { x: 120, y: 40 }, speed: 200 },
+        groups: ["enemies"],
+        editableChildren: true,
+      },
+      {
+        op: "modify_node",
+        nodePath: "Boss/Tag",
+        properties: { text: "BossLabel" },
+      },
+    ]);
+    expect(levelRes.ok).toBe(true);
+    expect(levelRes.appliedOps).toBe(3);
+
+    const inspected = await inspectScene(godot, proj.dir, "res://level.tscn");
+    const boss = inspected.root.children.find((c) => c.name === "Boss");
+    expect(boss).toBeDefined();
+    expect(boss?.sceneFilePath).toBe("res://prefabs/enemy.tscn");
+    expect(boss?.groups).toEqual(["enemies"]);
+    expect(boss?.properties.speed).toBe(200);
+    expect(boss?.properties.position).toEqual({ x: 120, y: 40 });
+
+    const rawLevel = await fs.readFile(path.join(proj.dir, "level.tscn"), "utf8");
+    expect(rawLevel).toContain('path="res://prefabs/enemy.tscn"');
+    expect(rawLevel).toContain('text = "BossLabel"');
+
+    // Duplicate name, missing prefab, and self-instancing fail atomically without modifying level.tscn.
+    const dupRes = await patchScene(godot, proj.dir, "res://level.tscn", [
+      { op: "instance_scene", parentPath: ".", scenePath: "res://prefabs/enemy.tscn", name: "Boss" },
+    ]);
+    expect(dupRes.ok).toBe(false);
+    expect(dupRes.appliedOps).toBe(0);
+
+    const missingRes = await patchScene(godot, proj.dir, "res://level.tscn", [
+      { op: "instance_scene", parentPath: ".", scenePath: "res://prefabs/nope.tscn" },
+    ]);
+    expect(missingRes.ok).toBe(false);
+
+    const selfCycleRes = await patchScene(godot, proj.dir, "res://level.tscn", [
+      { op: "instance_scene", parentPath: ".", scenePath: "res://level.tscn", name: "Self" },
+    ]);
+    expect(selfCycleRes.ok).toBe(false);
+
+    // Path traversal rejected before running Godot.
+    await expect(
+      patchScene(godot, proj.dir, "res://level.tscn", [
+        { op: "instance_scene", parentPath: ".", scenePath: "../outside.tscn" },
+      ]),
+    ).rejects.toThrow(/project/i);
+
+    expect(await fs.readFile(path.join(proj.dir, "level.tscn"), "utf8")).toBe(rawLevel);
+  });
 });

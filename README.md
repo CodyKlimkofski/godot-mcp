@@ -28,8 +28,10 @@ brew install godot-mcp
 ### CLI Options & Godot Discovery
 
 ```text
-godot-mcp [--project <path>] [--godot-path <path>] [-v|--version] [-h|--help]
+godot-mcp [doctor] [--project <path>] [--godot-path <path>] [--json] [-v|--version] [-h|--help]
 ```
+
+Run `npx -y @codyklim/godot-mcp doctor` (or `godot-mcp doctor`) to verify Node.js, Godot discovery, logger capability, display environment, and project detection in one command.
 
 Godot binary discovery checks `--godot-path`, `GODOT_PATH`, `PATH` (`godot`, `godot4`), and standard platform locations (`/opt/homebrew/bin/godot`, `/Applications/Godot*.app/Contents/MacOS/Godot`, `/usr/bin/godot*`).
 
@@ -113,7 +115,7 @@ args = ["-y", "@codyklim/godot-mcp"]
 | `project_diagnostics` | Validate `.gd` scripts and scenes headlessly, optionally running `--import` first | `projectPath?`, `runImport?`, `scriptsOnly?` |
 | `project_settings_patch` | Patch `project.godot` keys, `*res://...` autoloads, and `InputMap` actions via `ConfigFile` | `projectPath?`, `set?`, `autoloads?`, `inputActions?` |
 | `scene_inspect` | Inspect `.tscn`/`.scn`/`.tres` node hierarchy, scripts, non-default properties, groups, signals, ext resources | `projectPath?`, `scenePath`, `maxDepth?` |
-| `scene_patch` | Apply batched atomic ops (`create_scene`, `add_node`, `modify_node`, `remove_node`, `reparent_node`, `connect_signal`, `disconnect_signal`, `add_collision_shape`) | `projectPath?`, `scenePath`, `ops` |
+| `scene_patch` | Apply batched atomic ops (`create_scene`, `add_node`, `instance_scene`, `modify_node`, `remove_node`, `reparent_node`, `connect_signal`, `disconnect_signal`, `add_collision_shape`) | `projectPath?`, `scenePath`, `ops` |
 | `run_headless_script` | Run a GDScript snippet inside `func run(tree: SceneTree)` headlessly | `projectPath?`, `code`, `timeoutMs?` |
 | `game_launch` | Launch the game window with transient pilot injection, optionally frozen on frame 1 | `projectPath?`, `scene?`, `resolution?`, `position?`, `startPaused?`, `timeoutMs?` |
 | `game_step` | Unfreeze, run input `actions`, advance `frames`/`durationMs`, check `until`, capture `final`/`filmstrip`/`none` PNG, auto-freeze | `actions?`, `durationMs?`, `frames?`, `timeScale?`, `until?`, `capture?`, `filmstripFrames?`, `freezeAfter?`, `timeoutMs?` |

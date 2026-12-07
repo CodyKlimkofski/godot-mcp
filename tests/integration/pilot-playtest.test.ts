@@ -654,4 +654,98 @@ describe("Pilot playtest & GameSessionManager (live Godot)", () => {
     expect(launchRes.diagnostics.some((d) => d.message.includes("ENOENT"))).toBe(false);
     await expect(session.launch(fakeGodot, { projectPath: proj.dir })).rejects.toThrow(/disposed/i);
   });
+
+  it("holds action/key tap across a full physics tick and re-centers click_control release against pointer drift", async () => {
+    const godot = await locateGodot();
+    const proj = await createTempGodotProject({
+      "project.godot": [
+        "config_version=5",
+        "",
+        "[application]",
+        'config/name="TapAndFocusTest"',
+        'run/main_scene="res://main.tscn"',
+        "",
+        "[input]",
+        'jump={\n"deadzone": 0.5,\n"events": []\n}',
+        "",
+        "[rendering]",
+        'renderer/rendering_method="gl_compatibility"',
+        'renderer/rendering_method.mobile="gl_compatibility"',
+        "",
+      ].join("\n"),
+      "main.gd": [
+        "extends Control",
+        "var jump_just_pressed := 0",
+        "var jump_pressed_ticks := 0",
+        "var clicks := 0",
+        "func _ready() -> void:",
+        "\t$GoBtn.pressed.connect(func(): clicks += 1)",
+        "func _physics_process(_delta: float) -> void:",
+        '\tif Input.is_action_just_pressed("jump"):',
+        "\t\tjump_just_pressed += 1",
+        '\tif Input.is_action_pressed("jump"):',
+        "\t\tjump_pressed_ticks += 1",
+        "",
+      ].join("\n"),
+      "main.tscn": [
+        "[gd_scene load_steps=2 format=3]",
+        '[ext_resource type="Script" path="res://main.gd" id="1"]',
+        '[node name="Main" type="Control"]',
+        "layout_mode = 3",
+        "anchors_preset = 15",
+        "anchor_right = 1.0",
+        "anchor_bottom = 1.0",
+        'script = ExtResource("1")',
+        "",
+        '[node name="GoBtn" type="Button" parent="."]',
+        "offset_left = 80.0",
+        "offset_top = 80.0",
+        "offset_right = 180.0",
+        "offset_bottom = 120.0",
+        'text = "Go"',
+        "",
+      ].join("\n"),
+    });
+    cleanups.push(proj.cleanup);
+
+    const session = new GameSessionManager();
+    cleanups.push(async () => {
+      if (session.isRunning()) await session.stop();
+    });
+
+    const launchRes = await session.launch(godot, {
+      projectPath: proj.dir,
+      startPaused: true,
+      resolution: { width: 320, height: 240 },
+      extraArgs: ["--audio-driver", "Dummy"],
+    });
+    expect(launchRes.ok).toBe(true);
+
+    // A single action tap must be seen inside _physics_process() and then cleanly released.
+    const tapRes = await session.step({
+      actions: [{ type: "action", name: "jump", state: "tap" }],
+      frames: 4,
+      capture: "none",
+    });
+    expect(tapRes.ok).toBe(true);
+    const jumpState = await session.eval(
+      'return [get_tree().current_scene.jump_just_pressed, get_tree().current_scene.jump_pressed_ticks, Input.is_action_pressed("jump")]',
+    );
+    expect(jumpState.ok).toBe(true);
+    expect(jumpState.result).toEqual([1, 1, false]);
+
+    // click_control must still fire pressed even if stray mouse_move drifts the pointer before release.
+    const clickRes = await session.step({
+      actions: [
+        { type: "click_control", target: "Go" },
+        { type: "mouse_move", position: { x: 2, y: 2 } },
+      ],
+      frames: 4,
+      capture: "none",
+    });
+    expect(clickRes.ok).toBe(true);
+    const clickEval = await session.eval("return get_tree().current_scene.clicks");
+    expect(clickEval.ok).toBe(true);
+    expect(clickEval.result).toBe(1);
+  });
 });

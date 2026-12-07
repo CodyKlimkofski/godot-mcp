@@ -237,6 +237,11 @@ export async function patchScene(
         ...op,
         scriptPath: await resolveProjectResourcePath(resolvedProject, op.scriptPath, "scriptPath"),
       });
+    } else if (op.op === "instance_scene") {
+      normalizedOps.push({
+        ...op,
+        scenePath: await resolveProjectResourcePath(resolvedProject, op.scenePath, "scenePath"),
+      });
     } else {
       normalizedOps.push(op);
     }

@@ -113,6 +113,30 @@ const scenePatchOpSchema = z
           .describe("Properties applied to the CollisionShape2D/3D node itself (for example position or disabled)."),
       })
       .strict(),
+    z
+      .object({
+        op: z.literal("instance_scene").describe("Instance an existing .tscn/.scn prefab scene as a child under parentPath, preserving PackedScene link."),
+        parentPath: z.string().min(1).describe("NodePath relative to scene root (use '.' for root, or 'Parent/Child')."),
+        scenePath: z
+          .string()
+          .min(1)
+          .describe("Project-relative or res:// path to the .tscn/.scn prefab scene to instance (cannot be the target scene itself)."),
+        name: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional unique node name for the instanced root. Defaults to the prefab root's name."),
+        properties: z
+          .record(z.string(), z.unknown())
+          .optional()
+          .describe("Optional property overrides applied to the instanced root node (for example position or @export variables)."),
+        groups: z.array(z.string()).optional().describe("Optional persistent scene groups to add to the instanced root node."),
+        editableChildren: z
+          .boolean()
+          .optional()
+          .describe("When true, enables editable children on the instance so subsequent modify_node ops can override properties on its internal child nodes."),
+      })
+      .strict(),
   ])
   .describe("Single atomic scene operation executed in order inside a scene_patch batch.");
 
@@ -212,7 +236,7 @@ export function registerSceneTools(server: McpServer, ctx: ToolContext): void {
     {
       title: "Atomically Patch a Godot Scene",
       description:
-        "Mutates or creates a .tscn/.scn file on disk by running an ordered batch of operations (create_scene, add_node, modify_node, remove_node, reparent_node, connect_signal, disconnect_signal, add_collision_shape) in one headless Godot run. Execution is atomic: if any operation fails (for example duplicate node name, missing parent, or invalid Variant type), no changes are written to disk and the tool returns ok=false, appliedOps=0, and error diagnostics. Use project_settings_patch for project.godot edits and run_headless_script for procedural resource generation beyond these ops.",
+        "Mutates or creates a .tscn/.scn file on disk by running an ordered batch of operations (create_scene, add_node, instance_scene, modify_node, remove_node, reparent_node, connect_signal, disconnect_signal, add_collision_shape) in one headless Godot run. Execution is atomic: if any operation fails (for example duplicate node name, missing parent, or invalid Variant type), no changes are written to disk and the tool returns ok=false, appliedOps=0, and error diagnostics. Use project_settings_patch for project.godot edits and run_headless_script for procedural resource generation beyond these ops.",
       inputSchema: z
         .object({
           projectPath: projectPathParamSchema,

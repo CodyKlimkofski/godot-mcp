@@ -83,6 +83,15 @@ export type ScenePatchOp =
       shapeType: string;
       shapeParams?: Record<string, unknown>;
       properties?: Record<string, unknown>;
+    }
+  | {
+      op: "instance_scene";
+      parentPath: string;
+      scenePath: string;
+      name?: string;
+      properties?: Record<string, unknown>;
+      groups?: string[];
+      editableChildren?: boolean;
     };
 
 export type PilotAction =

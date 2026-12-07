@@ -16,18 +16,17 @@
 
 ---
 
-## `0.2.0` — Polish, Reliability & Zero-Friction Onboarding
+## `0.2.0` — Polish, Reliability & Zero-Friction Onboarding *(Shipped)*
 
-- **Focus-proof synthetic input:** Harden `click_control` and pointer actions against host desktop focus/cursor interference on macOS and Windows.
-- **Setup & diagnostics CLI:** Add `godot-mcp doctor` to verify Node, Godot discovery, renderer, and display environment in one command.
-- **Automated release pipeline:** GitHub Actions OIDC npm publishing with provenance (`--provenance`), automated `CodyKlimkofski/homebrew-tap` SHA-256 updates, and MCP Registry publishing via `server.json`.
-- **README visual walkthrough:** End-to-end demo GIF showing scene authoring, filmstrip playtesting, `ScriptBacktrace` error capture, and fix verification.
+- **Physics-safe `tap` & pointer-drift-proof `click_control`:** Hold `action`/`key` taps across a full physics tick so `_physics_process()` reliably observes them on >60Hz displays, and re-center pointer coordinates before button-up so desktop cursor movement cannot cancel `click_control`.
+- **Instanced sub-scenes (`instance_scene`):** Added `instance_scene` to `scene_patch` with property/group overrides and `editableChildren` support for composable `.tscn` prefab workflows.
+- **Setup & diagnostics CLI:** Added `godot-mcp doctor` (`--json` supported) to verify Node.js, Godot discovery, logger capability, display environment, and project detection in one command.
+- **Automated release pipeline & visual walkthrough:** Added `--provenance` OIDC publishing, optional automated `CodyKlimkofski/homebrew-tap` SHA-256 updates, full MCP `annotations` + `outputSchema` coverage across all 14 tools, `Dockerfile` for Glama/Docker inspection, and the 3D playtesting demo GIF in `README.md`.
 
 ---
 
-## `0.3.0` — Real-World Authoring Depth (Prefabs & Resources)
+## `0.3.0` — Real-World Authoring Depth (Resources & Game Structures)
 
-- **Instanced sub-scenes:** Add `instance_scene` to `scene_patch` with editable-child property overrides for prefab-based Godot workflows.
 - **Resource & SubResource authoring:** Create and edit `.tres` resources (`StandardMaterial3D`, `ShaderMaterial`, `Theme`, `StyleBoxFlat`, custom `Resource` subclasses) and inline `SubResource` properties with `uid://`-safe linking.
 - **High-leverage game structures:** Structured authoring support for `TileMapLayer`, `GridMap`, collision layers/masks, and `AnimationPlayer` tracks without tool bloat.
 - **Richer static diagnostics:** Surface GDScript warnings (unused variables, unsafe lines, broken `uid://` references) alongside hard errors in `project_diagnostics`.

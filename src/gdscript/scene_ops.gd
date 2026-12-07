@@ -1036,6 +1036,47 @@ func _op_patch_scene(req: Dictionary) -> Dictionary:
 								if not cp_res.get("ok", false):
 									step_err = str(cp_res.get("error", "Collision properties error"))
 
+			"instance_scene":
+				var parent := _resolve_node(scene_root, str(op.get("parentPath", ".")))
+				var child_scene_path := _normalize_res_path(str(op.get("scenePath", "")))
+				var inst_name := str(op.get("name", ""))
+				if parent == null:
+					step_err = "Parent node not found: " + str(op.get("parentPath", ""))
+				elif child_scene_path.is_empty():
+					step_err = "Invalid instance scenePath: " + str(op.get("scenePath", ""))
+				elif child_scene_path == scene_path:
+					step_err = "Cannot instance a scene inside itself: " + child_scene_path
+				elif not inst_name.is_empty() and not _is_valid_node_name(inst_name):
+					step_err = "Invalid node name: " + inst_name
+				elif not ResourceLoader.exists(child_scene_path):
+					step_err = "Instance scene file not found: " + child_scene_path
+				else:
+					var sub_packed := ResourceLoader.load(child_scene_path, "", ResourceLoader.CACHE_MODE_IGNORE)
+					if sub_packed == null or not (sub_packed is PackedScene):
+						step_err = "Failed to load PackedScene: " + child_scene_path
+					else:
+						var inst_node: Node = (sub_packed as PackedScene).instantiate()
+						if inst_node == null:
+							step_err = "Failed to instantiate PackedScene: " + child_scene_path
+						else:
+							var effective_name := inst_name if not inst_name.is_empty() else str(inst_node.name)
+							if parent.get_node_or_null(NodePath(effective_name)) != null:
+								inst_node.free()
+								step_err = "Child node already exists under parent: " + effective_name
+							else:
+								inst_node.name = effective_name
+								parent.add_child(inst_node)
+								inst_node.owner = scene_root
+								if bool(op.get("editableChildren", false)):
+									scene_root.set_editable_instance(inst_node, true)
+								if op.has("groups") and typeof(op["groups"]) == TYPE_ARRAY:
+									for g in op["groups"]:
+										inst_node.add_to_group(StringName(str(g)), true)
+								if op.has("properties") and typeof(op["properties"]) == TYPE_DICTIONARY:
+									var ip_res := _apply_properties(inst_node, op["properties"])
+									if not ip_res.get("ok", false):
+										step_err = str(ip_res.get("error", "Instance properties error"))
+
 			_:
 				step_err = "Unknown scene patch op: " + op_name
 

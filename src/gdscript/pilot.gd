@@ -484,7 +484,9 @@ func _release_list(items: Array) -> void:
 			"key":
 				_emit_key(int(item["code"]) as Key, 0, false)
 			"mouse_button":
-				_emit_mouse_button(int(item["button"]), item["pos"] as Vector2, false)
+				var rpos: Vector2 = item["pos"] as Vector2
+				_emit_mouse_motion(rpos)
+				_emit_mouse_button(int(item["button"]), rpos, false)
 			"action":
 				_emit_action(StringName(str(item["name"])), false)
 
@@ -504,7 +506,7 @@ func _dispatch_action_spec(act: Dictionary, tap_releases: Array, hold_releases: 
 				_emit_key(code, 0, true)
 			else:
 				_emit_key(code, 0, true)
-				tap_releases.append({"kind": "key", "code": code})
+				tap_releases.append({"kind": "key", "code": code, "hold_ticks": 1})
 		"mouse_button":
 			var btn := _map_mouse_button(act.get("button", "left"))
 			var pos_dict: Dictionary = act.get("position", {})
@@ -517,7 +519,7 @@ func _dispatch_action_spec(act: Dictionary, tap_releases: Array, hold_releases: 
 				_emit_mouse_button(btn, pos, true)
 			else:
 				_emit_mouse_button(btn, pos, true)
-				tap_releases.append({"kind": "mouse_button", "button": btn, "pos": pos})
+				tap_releases.append({"kind": "mouse_button", "button": btn, "pos": pos, "hold_ticks": 1})
 		"mouse_move":
 			var pos_dict: Dictionary = act.get("position", {})
 			var pos := Vector2(float(pos_dict.get("x", 0.0)), float(pos_dict.get("y", 0.0)))
@@ -537,7 +539,7 @@ func _dispatch_action_spec(act: Dictionary, tap_releases: Array, hold_releases: 
 				hold_releases.append({"kind": "action", "name": action_name})
 			else:
 				_emit_action(sname, true)
-				tap_releases.append({"kind": "action", "name": action_name})
+				tap_releases.append({"kind": "action", "name": action_name, "hold_ticks": 1})
 		"text":
 			var txt := str(act.get("text", ""))
 			for i in range(txt.length()):
@@ -553,7 +555,7 @@ func _dispatch_action_spec(act: Dictionary, tap_releases: Array, hold_releases: 
 			var screen_pos: Vector2 = get_viewport().get_screen_transform() * canvas_pos
 			_emit_mouse_motion(screen_pos)
 			_emit_mouse_button(MOUSE_BUTTON_LEFT, screen_pos, true)
-			tap_releases.append({"kind": "mouse_button", "button": MOUSE_BUTTON_LEFT, "pos": screen_pos})
+			tap_releases.append({"kind": "mouse_button", "button": MOUSE_BUTTON_LEFT, "pos": screen_pos, "hold_ticks": 1})
 		_:
 			return "Unknown action type: " + kind
 	return ""
@@ -649,8 +651,20 @@ func _build_filmstrip_image(samples: Array) -> Image:
 func _step_one_frame(tap_releases: Array, has_until: bool, until_cfg: Dictionary, until_runner: Variant, base_error_seq: int) -> String:
 	await get_tree().physics_frame
 	if not tap_releases.is_empty():
-		_release_list(tap_releases)
+		var ready: Array = []
+		var remaining: Array = []
+		for item in tap_releases:
+			var left := int(item.get("hold_ticks", 0))
+			if left > 0:
+				item["hold_ticks"] = left - 1
+				remaining.append(item)
+			else:
+				ready.append(item)
 		tap_releases.clear()
+		for rem in remaining:
+			tap_releases.append(rem)
+		if not ready.is_empty():
+			_release_list(ready)
 	_drain_logger()
 	if has_until:
 		return _check_until(until_cfg, until_runner, base_error_seq)
