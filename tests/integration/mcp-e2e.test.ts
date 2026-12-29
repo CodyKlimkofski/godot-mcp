@@ -15,6 +15,7 @@ const EXPECTED_TOOLS = [
   "project_settings_patch",
   "scene_inspect",
   "scene_patch",
+  "resource_patch",
   "run_headless_script",
   "game_launch",
   "game_step",
@@ -78,7 +79,7 @@ async function connectE2eClient(
 }
 
 describe("MCP Server Stdio E2E", () => {
-  it("lists exact 14 tools, handles errors cleanly, and runs author -> validate -> launch -> step -> logs -> stop", async () => {
+  it("lists exact 15 tools, handles errors cleanly, and runs author -> validate -> launch -> step -> logs -> stop", async () => {
     const proj = await createTempGodotProject({
       "ui.gd": [
         "extends Control",
@@ -96,7 +97,7 @@ describe("MCP Server Stdio E2E", () => {
     const listed = await client.listTools();
     const toolNames = listed.tools.map((t) => t.name).sort();
     expect(toolNames).toEqual([...EXPECTED_TOOLS].sort());
-    expect(listed.tools).toHaveLength(14);
+    expect(listed.tools).toHaveLength(15);
     for (const tool of listed.tools) {
       expect(tool.description?.length).toBeGreaterThan(40);
       expect(tool.annotations).toMatchObject({
@@ -177,6 +178,34 @@ describe("MCP Server Stdio E2E", () => {
       }),
     );
     expect((inspected.root as { name: string }).name).toBe("Main");
+
+    const resPatch = parseJsonText(
+      await client.callTool({
+        name: "resource_patch",
+        arguments: {
+          resourcePath: "res://materials/accent.tres",
+          ops: [
+            {
+              op: "create_resource",
+              resourceType: "StandardMaterial3D",
+              properties: { albedo_color: "#33aaeeff", roughness: 0.35 },
+            },
+          ],
+        },
+      }),
+    );
+    expect(resPatch.ok).toBe(true);
+    expect(resPatch.resourceType).toBe("StandardMaterial3D");
+    expect(String(resPatch.uid ?? "")).toMatch(/^uid:\/\//);
+
+    const resInspected = parseJsonText(
+      await client.callTool({
+        name: "scene_inspect",
+        arguments: { scenePath: "res://materials/accent.tres" },
+      }),
+    );
+    expect(resInspected.uid).toBe(resPatch.uid);
+    expect((resInspected.root as { type: string }).type).toBe("StandardMaterial3D");
 
     const headlessRes = parseJsonText(
       await client.callTool({

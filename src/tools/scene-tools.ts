@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import {
   inspectScene,
+  patchResource,
   patchScene,
   runHeadlessScript,
 } from "../scene/scene-service.js";
@@ -12,6 +13,102 @@ import {
   runTool,
   type ToolContext,
 } from "./project-tools.js";
+
+const vec2InputSchema = z
+  .union([
+    z.object({ x: z.number(), y: z.number() }).strict(),
+    z.tuple([z.number(), z.number()]),
+  ])
+  .describe("2D coordinates as { x, y } or [x, y].");
+
+const vec3InputSchema = z
+  .union([
+    z.object({ x: z.number(), y: z.number(), z: z.number() }).strict(),
+    z.tuple([z.number(), z.number(), z.number()]),
+  ])
+  .describe("3D coordinates as { x, y, z } or [x, y, z].");
+
+const themeItemTypeSchema = z
+  .enum(["color", "constant", "font_size", "stylebox", "font", "icon"])
+  .describe("Godot Theme item category.");
+
+const resourcePatchOpSchema = z
+  .discriminatedUnion("op", [
+    z
+      .object({
+        op: z
+          .literal("create_resource")
+          .describe("Create a new Godot Resource instance (replaces any existing resource in memory before saving)."),
+        resourceType: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Godot Resource class name (for example 'StandardMaterial3D', 'ShaderMaterial', 'Theme', 'StyleBoxFlat', or 'Resource')."),
+        scriptPath: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional res:// GDScript path for a custom Resource subclass."),
+        properties: z
+          .record(z.string(), z.unknown())
+          .optional()
+          .describe("Property map coerced to Godot Variants (supports nested inline SubResources like { type: 'StyleBoxFlat', properties: { ... } }, ShaderMaterial 'shader_parameter/*', Colors, Vectors, and res:///uid:// paths)."),
+        resourceName: z
+          .string()
+          .optional()
+          .describe("Optional Resource.resource_name label."),
+        localToScene: z
+          .boolean()
+          .optional()
+          .describe("Optional Resource.resource_local_to_scene flag."),
+      })
+      .strict(),
+    z
+      .object({
+        op: z
+          .literal("set_properties")
+          .describe("Update properties, attached script, resource_name, or resource_local_to_scene on an existing Resource."),
+        properties: z
+          .record(z.string(), z.unknown())
+          .optional()
+          .describe("Property updates coerced to Godot Variants (supports inline SubResources and ShaderMaterial 'shader_parameter/*'; 'shader' is applied first when present)."),
+        scriptPath: z
+          .string()
+          .min(1)
+          .nullable()
+          .optional()
+          .describe("New res:// script path to attach, or null to detach the current script."),
+        resourceName: z
+          .string()
+          .optional()
+          .describe("Optional Resource.resource_name update."),
+        localToScene: z
+          .boolean()
+          .optional()
+          .describe("Optional Resource.resource_local_to_scene update."),
+      })
+      .strict(),
+    z
+      .object({
+        op: z
+          .literal("set_theme_item")
+          .describe("Set or clear an entry on a Theme resource using Godot's Theme API (name, themeType, value)."),
+        itemType: themeItemTypeSchema,
+        themeType: z
+          .string()
+          .min(1)
+          .describe("Control theme type name (for example 'Button', 'Label', or 'PanelContainer')."),
+        name: z
+          .string()
+          .min(1)
+          .describe("Theme item name (for example 'font_color', 'font_size', 'outline_size', or 'normal')."),
+        value: z
+          .unknown()
+          .describe("Item value matching itemType (Color string/object, integer, res:///uid:// path, inline SubResource object like { type: 'StyleBoxFlat', properties: { ... } }), or null to clear."),
+      })
+      .strict(),
+  ])
+  .describe("Single atomic resource operation executed in order inside a resource_patch batch.");
 
 const scenePatchOpSchema = z
   .discriminatedUnion("op", [
@@ -137,6 +234,204 @@ const scenePatchOpSchema = z
           .describe("When true, enables editable children on the instance so subsequent modify_node ops can override properties on its internal child nodes."),
       })
       .strict(),
+    z
+      .object({
+        op: z
+          .literal("set_collision_layers")
+          .describe("Set, add, or remove 2D/3D physics collision_layer and collision_mask bits using 1-based indices (1..32) or named layers from project.godot."),
+        nodePath: z
+          .string()
+          .min(1)
+          .describe("NodePath of the CollisionObject2D/3D, RayCast2D/3D, or ShapeCast node ('.' for root)."),
+        layers: z
+          .array(z.union([z.number().int().min(1).max(32), z.string().min(1)]))
+          .optional()
+          .describe("Physics collision layers as 1-based layer numbers (1..32) or project.godot layer names."),
+        masks: z
+          .array(z.union([z.number().int().min(1).max(32), z.string().min(1)]))
+          .optional()
+          .describe("Physics collision masks as 1-based layer numbers (1..32) or project.godot layer names."),
+        mode: z
+          .enum(["replace", "add", "remove"])
+          .optional()
+          .describe("How to apply layers/masks: 'replace' overwrites (default), 'add' sets bits, 'remove' clears bits."),
+      })
+      .strict(),
+    z
+      .object({
+        op: z
+          .literal("set_tilemap_cells")
+          .describe("Paint or erase cells on a TileMapLayer node (and optionally assign its tile_set or clear existing cells first)."),
+        nodePath: z
+          .string()
+          .min(1)
+          .describe("NodePath of the TileMapLayer node ('.' for root)."),
+        clear: z
+          .boolean()
+          .optional()
+          .describe("When true, clears all existing cells on the TileMapLayer before applying cells."),
+        tileSetPath: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional res:// or project-relative path to a TileSet .tres/.res resource to assign."),
+        cells: z
+          .array(
+            z
+              .object({
+                coords: vec2InputSchema,
+                sourceId: z
+                  .number()
+                  .int()
+                  .nullable()
+                  .optional()
+                  .describe("TileSet source ID to place, or null / -1 to erase the cell."),
+                atlasCoords: vec2InputSchema.optional(),
+                alternativeTile: z
+                  .number()
+                  .int()
+                  .min(0)
+                  .optional()
+                  .describe("Optional alternative tile ID (defaults to 0)."),
+              })
+              .strict(),
+          )
+          .describe("Array of tile cell placements or erasures."),
+      })
+      .strict(),
+    z
+      .object({
+        op: z
+          .literal("set_gridmap_cells")
+          .describe("Place or clear cells on a 3D GridMap node (and optionally assign its mesh_library or clear existing cells first)."),
+        nodePath: z
+          .string()
+          .min(1)
+          .describe("NodePath of the GridMap node ('.' for root)."),
+        clear: z
+          .boolean()
+          .optional()
+          .describe("When true, clears all existing cells on the GridMap before applying cells."),
+        meshLibraryPath: z
+          .string()
+          .min(1)
+          .optional()
+          .describe("Optional res:// or project-relative path to a MeshLibrary .tres/.res resource to assign."),
+        cells: z
+          .array(
+            z
+              .object({
+                position: vec3InputSchema,
+                item: z
+                  .number()
+                  .int()
+                  .min(-1)
+                  .describe("MeshLibrary item index, or -1 (GridMap.INVALID_CELL_ITEM) to clear the cell."),
+                orientation: z
+                  .number()
+                  .int()
+                  .min(0)
+                  .max(23)
+                  .optional()
+                  .describe("Optional orthogonal orientation index 0..23 (defaults to 0)."),
+              })
+              .strict(),
+          )
+          .describe("Array of 3D grid cell placements or erasures."),
+      })
+      .strict(),
+    z
+      .object({
+        op: z
+          .literal("set_animation")
+          .describe("Create, replace, or remove an Animation and its tracks/keyframes inside an AnimationPlayer library."),
+        nodePath: z
+          .string()
+          .min(1)
+          .describe("NodePath of the AnimationPlayer node ('.' for root)."),
+        library: z
+          .string()
+          .optional()
+          .describe("AnimationLibrary name (omit or '' for the default library)."),
+        name: z
+          .string()
+          .min(1)
+          .describe("Animation name to create, replace, or remove."),
+        remove: z
+          .boolean()
+          .optional()
+          .describe("When true, removes the named animation from the library instead of creating/replacing it."),
+        length: z
+          .number()
+          .min(0)
+          .optional()
+          .describe("Animation duration in seconds (defaults to 1.0)."),
+        loopMode: z
+          .enum(["none", "linear", "pingpong"])
+          .optional()
+          .describe("Animation loop mode (defaults to 'none')."),
+        step: z
+          .number()
+          .positive()
+          .optional()
+          .describe("Optional editor snapping step in seconds."),
+        tracks: z
+          .array(
+            z
+              .object({
+                type: z
+                  .enum([
+                    "value",
+                    "position_3d",
+                    "rotation_3d",
+                    "scale_3d",
+                    "method",
+                    "bezier",
+                    "audio",
+                    "animation",
+                  ])
+                  .describe("Godot Animation track type."),
+                path: z
+                  .string()
+                  .min(1)
+                  .describe("Track NodePath relative to AnimationPlayer.root_node (for example 'Sprite:modulate' or 'Player:position')."),
+                interpolation: z
+                  .enum(["nearest", "linear", "cubic", "linear_angle", "cubic_angle"])
+                  .optional()
+                  .describe("Optional track interpolation mode."),
+                updateMode: z
+                  .enum(["continuous", "discrete", "capture"])
+                  .optional()
+                  .describe("Optional value track update mode."),
+                loopWrap: z
+                  .boolean()
+                  .optional()
+                  .describe("Optional interpolation loop-wrap flag."),
+                keys: z
+                  .array(
+                    z
+                      .object({
+                        time: z.number().min(0).describe("Keyframe timestamp in seconds."),
+                        value: z.unknown().optional().describe("Keyframe value (coerced to target property type for value tracks)."),
+                        transition: z.number().optional().describe("Optional easing curve transition value (defaults to 1.0)."),
+                        method: z.string().min(1).optional().describe("Method name for 'method' tracks."),
+                        args: z.array(z.unknown()).optional().describe("Argument list for 'method' tracks."),
+                        inHandle: vec2InputSchema.optional(),
+                        outHandle: vec2InputSchema.optional(),
+                        stream: z.string().min(1).optional().describe("AudioStream res:// or uid:// path for 'audio' tracks."),
+                        startOffset: z.number().optional().describe("Audio clip start offset in seconds."),
+                        endOffset: z.number().optional().describe("Audio clip end offset in seconds."),
+                      })
+                      .strict(),
+                  )
+                  .describe("Ordered keyframes for this track."),
+              })
+              .strict(),
+          )
+          .optional()
+          .describe("Tracks and keyframes to add to the animation."),
+      })
+      .strict(),
   ])
   .describe("Single atomic scene operation executed in order inside a scene_patch batch.");
 
@@ -153,6 +448,7 @@ const sceneInspectNodeOutputSchema = z.object({
 
 const sceneInspectOutputSchema = z.object({
   scenePath: z.string().describe("Normalized res:// path of the inspected scene or resource."),
+  uid: z.string().optional().describe("Godot uid:// identifier declared by this scene or resource file if present."),
   root: sceneInspectNodeOutputSchema.describe("Root node hierarchy (or top-level resource for .tres files)."),
   connections: z
     .array(
@@ -179,6 +475,16 @@ const sceneInspectOutputSchema = z.object({
 const scenePatchOutputSchema = z.object({
   ok: z.boolean().describe("True when all ops succeeded and the scene was saved atomically; false if rolled back."),
   scenePath: z.string().describe("Normalized res:// path of the target scene."),
+  uid: z.string().optional().describe("Preserved or newly assigned uid:// identifier for the saved scene."),
+  appliedOps: z.number().int().describe("Number of operations applied (0 when an atomic batch fails and rolls back)."),
+  diagnostics: z.array(diagnosticItemOutputSchema).describe("Errors or warnings emitted during patching."),
+});
+
+const resourcePatchOutputSchema = z.object({
+  ok: z.boolean().describe("True when all ops succeeded and the resource was saved atomically; false if rolled back."),
+  resourcePath: z.string().describe("Normalized res:// path of the target .tres/.res resource."),
+  resourceType: z.string().optional().describe("Godot class name of the saved Resource."),
+  uid: z.string().optional().describe("Preserved or newly assigned uid:// identifier for the saved resource."),
   appliedOps: z.number().int().describe("Number of operations applied (0 when an atomic batch fails and rolls back)."),
   diagnostics: z.array(diagnosticItemOutputSchema).describe("Errors or warnings emitted during patching."),
 });
@@ -236,7 +542,7 @@ export function registerSceneTools(server: McpServer, ctx: ToolContext): void {
     {
       title: "Atomically Patch a Godot Scene",
       description:
-        "Mutates or creates a .tscn/.scn file on disk by running an ordered batch of operations (create_scene, add_node, instance_scene, modify_node, remove_node, reparent_node, connect_signal, disconnect_signal, add_collision_shape) in one headless Godot run. Execution is atomic: if any operation fails (for example duplicate node name, missing parent, or invalid Variant type), no changes are written to disk and the tool returns ok=false, appliedOps=0, and error diagnostics. Use project_settings_patch for project.godot edits and run_headless_script for procedural resource generation beyond these ops.",
+        "Mutates or creates a .tscn/.scn file on disk by running an ordered batch of operations (create_scene, add_node, instance_scene, modify_node, remove_node, reparent_node, connect_signal, disconnect_signal, add_collision_shape, set_collision_layers, set_tilemap_cells, set_gridmap_cells, set_animation) in one headless Godot run with inline SubResource coercion and uid://-safe saving. Execution is atomic: if any operation fails, no changes are written to disk and the tool returns ok=false, appliedOps=0, and error diagnostics. Use resource_patch for standalone .tres/.res resources and project_settings_patch for project.godot edits.",
       inputSchema: z
         .object({
           projectPath: projectPathParamSchema,
@@ -266,6 +572,44 @@ export function registerSceneTools(server: McpServer, ctx: ToolContext): void {
           ctx.resolveProject(args.projectPath),
         ]);
         return jsonResult(await patchScene(godot, projectPath, args.scenePath, args.ops));
+      }),
+  );
+
+  server.registerTool(
+    "resource_patch",
+    {
+      title: "Atomically Create or Patch a Godot Resource",
+      description:
+        "Creates or modifies a standalone .tres or .res resource file (StandardMaterial3D, ShaderMaterial, Theme, StyleBoxFlat, or custom Resource subclasses) in one headless Godot run with inline SubResource coercion and uid://-safe saving that preserves existing UIDs across edits. Execution is atomic: if any op fails, nothing is written to disk and ok=false with appliedOps=0 is returned. Use scene_inspect to read back .tres contents and scene_patch to reference or embed resources inside .tscn scenes.",
+      inputSchema: z
+        .object({
+          projectPath: projectPathParamSchema,
+          resourcePath: z
+            .string()
+            .min(1)
+            .describe("Target .tres or .res file path inside projectPath (accepts 'res://...' or project-relative path; parent directories are created automatically)."),
+          ops: z
+            .array(resourcePatchOpSchema)
+            .min(1)
+            .describe("Ordered, non-empty array of resource operations (create_resource, set_properties, set_theme_item) applied atomically."),
+        })
+        .strict(),
+      outputSchema: resourcePatchOutputSchema,
+      annotations: {
+        title: "Atomically Create or Patch a Godot Resource",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    (args) =>
+      runTool(async () => {
+        const [godot, projectPath] = await Promise.all([
+          ctx.getGodot(),
+          ctx.resolveProject(args.projectPath),
+        ]);
+        return jsonResult(await patchResource(godot, projectPath, args.resourcePath, args.ops));
       }),
   );
 

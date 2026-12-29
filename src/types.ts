@@ -92,7 +92,112 @@ export type ScenePatchOp =
       properties?: Record<string, unknown>;
       groups?: string[];
       editableChildren?: boolean;
+    }
+  | {
+      op: "set_collision_layers";
+      nodePath: string;
+      layers?: Array<number | string>;
+      masks?: Array<number | string>;
+      mode?: "replace" | "add" | "remove";
+    }
+  | {
+      op: "set_tilemap_cells";
+      nodePath: string;
+      clear?: boolean;
+      tileSetPath?: string;
+      cells: Array<{
+        coords: { x: number; y: number } | [number, number];
+        sourceId?: number | null;
+        atlasCoords?: { x: number; y: number } | [number, number];
+        alternativeTile?: number;
+      }>;
+    }
+  | {
+      op: "set_gridmap_cells";
+      nodePath: string;
+      clear?: boolean;
+      meshLibraryPath?: string;
+      cells: Array<{
+        position: { x: number; y: number; z: number } | [number, number, number];
+        item: number;
+        orientation?: number;
+      }>;
+    }
+  | {
+      op: "set_animation";
+      nodePath: string;
+      library?: string;
+      name: string;
+      remove?: boolean;
+      length?: number;
+      loopMode?: "none" | "linear" | "pingpong";
+      step?: number;
+      tracks?: Array<{
+        type:
+          | "value"
+          | "position_3d"
+          | "rotation_3d"
+          | "scale_3d"
+          | "method"
+          | "bezier"
+          | "audio"
+          | "animation";
+        path: string;
+        interpolation?: "nearest" | "linear" | "cubic" | "linear_angle" | "cubic_angle";
+        updateMode?: "continuous" | "discrete" | "capture";
+        loopWrap?: boolean;
+        keys: Array<{
+          time: number;
+          value?: unknown;
+          transition?: number;
+          method?: string;
+          args?: unknown[];
+          inHandle?: { x: number; y: number } | [number, number];
+          outHandle?: { x: number; y: number } | [number, number];
+          stream?: string;
+          startOffset?: number;
+          endOffset?: number;
+        }>;
+      }>;
     };
+
+export type ThemeItemType = "color" | "constant" | "font_size" | "stylebox" | "font" | "icon";
+
+export interface ThemeItemSpec {
+  itemType: ThemeItemType;
+  themeType: string;
+  name: string;
+  value: unknown;
+}
+
+export type ResourcePatchOp =
+  | {
+      op: "create_resource";
+      resourceType?: string;
+      scriptPath?: string;
+      properties?: Record<string, unknown>;
+      resourceName?: string;
+      localToScene?: boolean;
+    }
+  | {
+      op: "set_properties";
+      properties?: Record<string, unknown>;
+      scriptPath?: string | null;
+      resourceName?: string;
+      localToScene?: boolean;
+    }
+  | ({
+      op: "set_theme_item";
+    } & ThemeItemSpec);
+
+export interface ResourcePatchResult {
+  ok: boolean;
+  resourcePath: string;
+  resourceType?: string;
+  uid?: string;
+  appliedOps: number;
+  diagnostics: DiagnosticItem[];
+}
 
 export type PilotAction =
   | { type: "key"; keycode: string; state?: "tap" | "press" | "release" }

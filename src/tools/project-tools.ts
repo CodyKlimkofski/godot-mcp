@@ -172,9 +172,11 @@ const godotApiDocsOutputSchema = z.object({
 });
 
 const projectDiagnosticsOutputSchema = z.object({
-  ok: z.boolean().describe("True when validation succeeded with zero errors."),
-  diagnostics: z.array(diagnosticItemOutputSchema).describe("Structured script, scene, and import diagnostics."),
-  checkedFiles: z.number().int().describe("Count of scripts and scenes validated."),
+  ok: z.boolean().describe("True when validation succeeded with zero errors (warnings alone do not fail ok)."),
+  diagnostics: z.array(diagnosticItemOutputSchema).describe("Structured script, scene, resource, warning, and broken_uid diagnostics."),
+  checkedFiles: z.number().int().describe("Count of scripts, scenes, and resources validated."),
+  errorCount: z.number().int().describe("Count of diagnostics with severity 'error'."),
+  warningCount: z.number().int().describe("Count of diagnostics with severity 'warning' (including GDScript and broken_uid warnings)."),
 });
 
 const projectSettingsPatchOutputSchema = z.object({
@@ -258,7 +260,7 @@ export function registerProjectTools(server: McpServer, ctx: ToolContext): void 
     {
       title: "Validate Godot Project Diagnostics",
       description:
-        "Run headless Godot static validation across project .gd scripts and .tscn/.scn scenes, returning structured file/line error diagnostics. Use this after editing scripts or scenes to catch parse errors, broken ext_resources, or missing references before calling game_launch; prefer project_info for metadata inventory and scene_inspect for node hierarchy inspection. Setting runImport to true runs `godot --headless --import` first, which updates the .godot/ import cache.",
+        "Run headless Godot static validation across project .gd scripts, .tscn/.scn scenes, and .tres/.res resources, returning structured file/line errors, GDScript warnings (via --debug), and broken/mismatched uid:// references. Warnings alone keep ok=true and are summarized via errorCount and warningCount. Use this after editing scripts, scenes, or resources before calling game_launch; prefer project_info for metadata inventory and scene_inspect for node hierarchy inspection. Setting runImport to true runs `godot --headless --import` first, which updates the .godot/ import cache.",
       inputSchema: z
         .object({
           projectPath: projectPathParamSchema,
@@ -269,7 +271,11 @@ export function registerProjectTools(server: McpServer, ctx: ToolContext): void 
           scriptsOnly: z
             .boolean()
             .optional()
-            .describe("When true, validates only .gd scripts and skips loading .tscn/.scn scenes for faster syntax checks. Defaults to false."),
+            .describe("When true, validates only .gd scripts and skips loading .tscn/.scn/.tres files for faster syntax checks. Defaults to false."),
+          includeWarnings: z
+            .boolean()
+            .optional()
+            .describe("When true (default), runs Godot with --debug and scans uid:// references to include GDScript and broken_uid warnings alongside errors. Set false to return only errors."),
         })
         .strict(),
       outputSchema: projectDiagnosticsOutputSchema,
@@ -291,6 +297,7 @@ export function registerProjectTools(server: McpServer, ctx: ToolContext): void 
           await runProjectDiagnostics(godot, projectPath, {
             runImport: args.runImport,
             scriptsOnly: args.scriptsOnly,
+            includeWarnings: args.includeWarnings,
           }),
         );
       }),

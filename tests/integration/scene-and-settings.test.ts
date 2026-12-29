@@ -4,6 +4,7 @@ import path from "node:path";
 import { locateGodot } from "../../src/godot/locator.js";
 import {
   inspectScene,
+  patchResource,
   patchScene,
   patchProjectSettings,
   runHeadlessScript,
@@ -422,5 +423,386 @@ describe("SceneService (headless Godot backed)", () => {
     ).rejects.toThrow(/project/i);
 
     expect(await fs.readFile(path.join(proj.dir, "level.tscn"), "utf8")).toBe(rawLevel);
+  });
+
+  it("creates and patches .tres resources with uid:// preservation, ShaderMaterial ordering, Theme items, and custom Resource scripts", async () => {
+    const godot = await locateGodot();
+    const proj = await createTempGodotProject({
+      "tint.gdshader": "shader_type spatial;\nuniform float strength = 0.5;\nvoid fragment() {\n\tALBEDO = vec3(strength);\n}\n",
+      "stats.gd": "extends Resource\nclass_name ItemStats\n@export var power := 10\n@export var title := \"Sword\"\n",
+    });
+    cleanups.push(proj.cleanup);
+
+    // StandardMaterial3D: UID assigned on create and preserved across edits.
+    const matCreate = await patchResource(godot, proj.dir, "res://mats/hero.tres", [
+      {
+        op: "create_resource",
+        resourceType: "StandardMaterial3D",
+        resourceName: "HeroMat",
+        properties: { albedo_color: "#2288eeff", roughness: 0.3 },
+      },
+    ]);
+    expect(matCreate.ok).toBe(true);
+    expect(matCreate.resourceType).toBe("StandardMaterial3D");
+    expect(matCreate.uid).toMatch(/^uid:\/\//);
+
+    const matEdit = await patchResource(godot, proj.dir, "res://mats/hero.tres", [
+      { op: "set_properties", properties: { metallic: 0.75 } },
+    ]);
+    expect(matEdit.ok).toBe(true);
+    expect(matEdit.uid).toBe(matCreate.uid);
+
+    const matInspected = await inspectScene(godot, proj.dir, "res://mats/hero.tres");
+    expect(matInspected.uid).toBe(matCreate.uid);
+    expect(matInspected.root.properties.metallic).toBe(0.75);
+    expect(matInspected.root.properties.roughness).toBeCloseTo(0.3, 5);
+
+    // ShaderMaterial: shader_parameter/* works even when listed before shader in JSON object.
+    const shaderMat = await patchResource(godot, proj.dir, "res://mats/glow.tres", [
+      {
+        op: "create_resource",
+        resourceType: "ShaderMaterial",
+        properties: {
+          "shader_parameter/strength": 0.9,
+          shader: "res://tint.gdshader",
+        },
+      },
+    ]);
+    expect(shaderMat.ok).toBe(true);
+    const shaderCheck = await runHeadlessScript(
+      godot,
+      proj.dir,
+      'var m := ResourceLoader.load("res://mats/glow.tres") as ShaderMaterial\nreturn m.get("shader_parameter/strength")',
+    );
+    expect(shaderCheck.ok).toBe(true);
+    expect(shaderCheck.result).toBeCloseTo(0.9, 5);
+
+    // Theme with inline StyleBoxFlat, color, constant, font_size, plus clearing with null.
+    const themeRes = await patchResource(godot, proj.dir, "res://ui/theme.tres", [
+      { op: "create_resource", resourceType: "Theme" },
+      {
+        op: "set_theme_item",
+        itemType: "stylebox",
+        themeType: "Button",
+        name: "normal",
+        value: { type: "StyleBoxFlat", properties: { bg_color: "#112233ff", corner_radius_top_left: 6 } },
+      },
+      { op: "set_theme_item", itemType: "color", themeType: "Button", name: "font_color", value: "#ffffffff" },
+      { op: "set_theme_item", itemType: "constant", themeType: "Button", name: "outline_size", value: 3 },
+      { op: "set_theme_item", itemType: "font_size", themeType: "Button", name: "font_size", value: 20 },
+    ]);
+    expect(themeRes.ok).toBe(true);
+    expect(themeRes.appliedOps).toBe(5);
+
+    const themeCheck = await runHeadlessScript(
+      godot,
+      proj.dir,
+      [
+        'var t := ResourceLoader.load("res://ui/theme.tres") as Theme',
+        'var sb := t.get_stylebox("normal", "Button") as StyleBoxFlat',
+        'return { "radius": sb.corner_radius_top_left, "font_size": t.get_font_size("font_size", "Button"), "outline": t.get_constant("outline_size", "Button") }',
+      ].join("\n"),
+    );
+    expect(themeCheck.ok).toBe(true);
+    expect(themeCheck.result).toEqual({ radius: 6, font_size: 20, outline: 3 });
+
+    const themeClear = await patchResource(godot, proj.dir, "res://ui/theme.tres", [
+      { op: "set_theme_item", itemType: "constant", themeType: "Button", name: "outline_size", value: null },
+    ]);
+    expect(themeClear.ok).toBe(true);
+    const themeRawAfter = await fs.readFile(path.join(proj.dir, "ui/theme.tres"), "utf8");
+    expect(themeRawAfter).not.toContain("outline_size");
+
+    // Custom Resource subclass via scriptPath.
+    const customRes = await patchResource(godot, proj.dir, "res://data/sword.tres", [
+      {
+        op: "create_resource",
+        scriptPath: "res://stats.gd",
+        properties: { power: 42, title: "Excalibur" },
+      },
+    ]);
+    expect(customRes.ok).toBe(true);
+    const customInspect = await inspectScene(godot, proj.dir, "res://data/sword.tres");
+    expect(customInspect.root.script).toBe("res://stats.gd");
+    expect(customInspect.root.properties.power).toBe(42);
+    expect(customInspect.root.properties.title).toBe("Excalibur");
+
+    // Atomic failure leaves disk untouched; invalid extension and traversal rejected.
+    const beforeHero = await fs.readFile(path.join(proj.dir, "mats/hero.tres"), "utf8");
+    const badRes = await patchResource(godot, proj.dir, "res://mats/hero.tres", [
+      { op: "set_properties", properties: { roughness: 0.99 } },
+      { op: "set_properties", properties: { nonexistent_prop: 123 } },
+    ]);
+    expect(badRes.ok).toBe(false);
+    expect(badRes.appliedOps).toBe(0);
+    expect(await fs.readFile(path.join(proj.dir, "mats/hero.tres"), "utf8")).toBe(beforeHero);
+
+    await expect(
+      patchResource(godot, proj.dir, "res://mats/hero.tscn", [{ op: "create_resource", resourceType: "Resource" }]),
+    ).rejects.toThrow(/\.tres/i);
+    await expect(
+      patchResource(godot, proj.dir, "../outside.tres", [{ op: "create_resource", resourceType: "Resource" }]),
+    ).rejects.toThrow(/project/i);
+  });
+
+  it("supports inline SubResources in scene_patch, collision layers, TileMapLayer, GridMap, and AnimationPlayer", async () => {
+    const godot = await locateGodot();
+    const proj = await createTempGodotProject({
+      "project.godot": [
+        "config_version=5",
+        "[application]",
+        'config/name="Structs030"',
+        "[layer_names]",
+        '2d_physics/layer_1="world"',
+        '2d_physics/layer_2="player"',
+        '2d_physics/layer_3="enemies"',
+        '3d_physics/layer_1="terrain"',
+        '3d_physics/layer_4="projectiles"',
+        "",
+      ].join("\n"),
+    });
+    cleanups.push(proj.cleanup);
+
+    // Inline SubResource (nested BoxMesh -> StandardMaterial3D) + theme_override_styles/normal inline StyleBoxFlat.
+    const matRes = await patchResource(godot, proj.dir, "res://shared_mat.tres", [
+      { op: "create_resource", resourceType: "StandardMaterial3D", properties: { albedo_color: "#ff5500ff" } },
+    ]);
+    expect(matRes.ok).toBe(true);
+
+    const inlineScene = await patchScene(godot, proj.dir, "res://inline.tscn", [
+      { op: "create_scene", rootType: "Node3D", rootName: "Root" },
+      {
+        op: "add_node",
+        parentPath: ".",
+        name: "Box",
+        type: "MeshInstance3D",
+        properties: {
+          mesh: {
+            type: "BoxMesh",
+            properties: {
+              size: { x: 2, y: 1, z: 3 },
+              material: { type: "StandardMaterial3D", properties: { roughness: 0.15 } },
+            },
+          },
+          material_override: "res://shared_mat.tres",
+        },
+      },
+      {
+        op: "add_node",
+        parentPath: ".",
+        name: "Btn",
+        type: "Button",
+        properties: {
+          text: "Go",
+          "theme_override_styles/normal": {
+            type: "StyleBoxFlat",
+            properties: { bg_color: "#334455ff" },
+          },
+        },
+      },
+    ]);
+    expect(inlineScene.ok).toBe(true);
+    expect(inlineScene.uid).toMatch(/^uid:\/\//);
+
+    const rawInlineTscn = await fs.readFile(path.join(proj.dir, "inline.tscn"), "utf8");
+    expect(rawInlineTscn).toContain(`uid="${matRes.uid}"`);
+    const inlineCheck = await runHeadlessScript(
+      godot,
+      proj.dir,
+      [
+        'var s := (ResourceLoader.load("res://inline.tscn") as PackedScene).instantiate()',
+        'var box := s.get_node("Box") as MeshInstance3D',
+        'var bm := box.mesh as BoxMesh',
+        'var btn := s.get_node("Btn") as Button',
+        'var sb := btn.get_theme_stylebox("normal") as StyleBoxFlat',
+        'var out := { "size_z": bm.size.z, "roughness": (bm.material as StandardMaterial3D).roughness, "bg": sb.bg_color.to_html(true) }',
+        's.free()',
+        'return out',
+      ].join("\n"),
+    );
+    expect(inlineCheck.ok).toBe(true);
+    expect(inlineCheck.result).toMatchObject({ size_z: 3, bg: "334455ff" });
+    expect((inlineCheck.result as { roughness: number }).roughness).toBeCloseTo(0.15, 5);
+
+    // Collision layers (2D & 3D, numeric + named, replace/add/remove, RayCast2D mask-only).
+    const layersScene = await patchScene(godot, proj.dir, "res://layers.tscn", [
+      { op: "create_scene", rootType: "Node", rootName: "Root" },
+      { op: "add_node", parentPath: ".", name: "Player", type: "CharacterBody2D" },
+      { op: "set_collision_layers", nodePath: "Player", layers: ["player"], masks: [1, "enemies"] },
+      { op: "set_collision_layers", nodePath: "Player", layers: [4], mode: "add" },
+      { op: "set_collision_layers", nodePath: "Player", masks: ["world"], mode: "remove" },
+      { op: "add_node", parentPath: ".", name: "Ray", type: "RayCast2D" },
+      { op: "set_collision_layers", nodePath: "Ray", masks: ["enemies"] },
+      { op: "add_node", parentPath: ".", name: "Body3D", type: "RigidBody3D" },
+      { op: "set_collision_layers", nodePath: "Body3D", layers: ["projectiles"], masks: ["terrain", 2] },
+    ]);
+    expect(layersScene.ok).toBe(true);
+
+    const layersCheck = await runHeadlessScript(
+      godot,
+      proj.dir,
+      [
+        'var s := (ResourceLoader.load("res://layers.tscn") as PackedScene).instantiate()',
+        'var p := s.get_node("Player") as CharacterBody2D',
+        'var r := s.get_node("Ray") as RayCast2D',
+        'var b := s.get_node("Body3D") as RigidBody3D',
+        'var out := { "p_layer": p.collision_layer, "p_mask": p.collision_mask, "r_mask": r.collision_mask, "b_layer": b.collision_layer, "b_mask": b.collision_mask }',
+        's.free()',
+        'return out',
+      ].join("\n"),
+    );
+    expect(layersCheck.ok).toBe(true);
+    expect(layersCheck.result).toEqual({ p_layer: 10, p_mask: 4, r_mask: 4, b_layer: 8, b_mask: 3 });
+
+    // Unknown layer name / out-of-range index fails atomically.
+    const badLayer = await patchScene(godot, proj.dir, "res://layers.tscn", [
+      { op: "set_collision_layers", nodePath: "Player", layers: ["nope"] },
+    ]);
+    expect(badLayer.ok).toBe(false);
+    expect(badLayer.appliedOps).toBe(0);
+
+    // TileMapLayer + GridMap + AnimationPlayer.
+    const tsRes = await patchResource(godot, proj.dir, "res://tiles.tres", [
+      { op: "create_resource", resourceType: "TileSet" },
+    ]);
+    expect(tsRes.ok).toBe(true);
+    const mlRes = await patchResource(godot, proj.dir, "res://meshes.tres", [
+      { op: "create_resource", resourceType: "MeshLibrary" },
+    ]);
+    expect(mlRes.ok).toBe(true);
+
+    const structsScene = await patchScene(godot, proj.dir, "res://structs.tscn", [
+      { op: "create_scene", rootType: "Node3D", rootName: "Structs" },
+      { op: "add_node", parentPath: ".", name: "Ground", type: "TileMapLayer" },
+      {
+        op: "set_tilemap_cells",
+        nodePath: "Ground",
+        clear: true,
+        tileSetPath: "res://tiles.tres",
+        cells: [
+          { coords: { x: 1, y: 2 }, sourceId: 0, atlasCoords: { x: 0, y: 0 } },
+          { coords: [3, 4], sourceId: 0, atlasCoords: [1, 0] },
+          { coords: [3, 4], sourceId: -1 },
+        ],
+      },
+      { op: "add_node", parentPath: ".", name: "Grid", type: "GridMap" },
+      {
+        op: "set_gridmap_cells",
+        nodePath: "Grid",
+        clear: true,
+        meshLibraryPath: "res://meshes.tres",
+        cells: [
+          { position: { x: 1, y: 0, z: 2 }, item: 0, orientation: 10 },
+          { position: [2, 0, 2], item: 1, orientation: 0 },
+          { position: [2, 0, 2], item: -1 },
+        ],
+      },
+      { op: "add_node", parentPath: ".", name: "Anim", type: "AnimationPlayer" },
+      {
+        op: "set_animation",
+        nodePath: "Anim",
+        name: "bounce",
+        length: 1.5,
+        loopMode: "linear",
+        tracks: [
+          {
+            type: "value",
+            path: "Ground:modulate",
+            keys: [
+              { time: 0.0, value: "#ffffffff" },
+              { time: 1.5, value: "#ff0000ff" },
+            ],
+          },
+          {
+            type: "position_3d",
+            path: "Grid",
+            keys: [
+              { time: 0.0, value: { x: 0, y: 0, z: 0 } },
+              { time: 1.0, value: [0, 2, 0] },
+            ],
+          },
+          {
+            type: "rotation_3d",
+            path: "Grid",
+            keys: [{ time: 0.0, value: [0, 0, 0, 1] }],
+          },
+          {
+            type: "method",
+            path: ".",
+            keys: [{ time: 0.5, method: "print", args: ["ping"] }],
+          },
+          {
+            type: "bezier",
+            path: "Grid:position:y",
+            keys: [{ time: 0.0, value: 0.0, inHandle: [-0.2, 0], outHandle: [0.2, 0.5] }],
+          },
+        ],
+      },
+      {
+        op: "set_animation",
+        nodePath: "Anim",
+        library: "fx",
+        name: "temp_fx",
+        tracks: [],
+      },
+    ]);
+    expect(structsScene.ok).toBe(true);
+
+    const structsCheck = await runHeadlessScript(
+      godot,
+      proj.dir,
+      [
+        'var s := (ResourceLoader.load("res://structs.tscn") as PackedScene).instantiate()',
+        'var g := s.get_node("Ground")',
+        'var gm := s.get_node("Grid")',
+        'var ap := s.get_node("Anim") as AnimationPlayer',
+        'var anim := ap.get_animation("bounce")',
+        'var out := {',
+        '\t"tile_kept": g.call("get_cell_source_id", Vector2i(1, 2)),',
+        '\t"tile_erased": g.call("get_cell_source_id", Vector2i(3, 4)),',
+        '\t"grid_item": gm.call("get_cell_item", Vector3i(1, 0, 2)),',
+        '\t"grid_orient": gm.call("get_cell_item_orientation", Vector3i(1, 0, 2)),',
+        '\t"grid_erased": gm.call("get_cell_item", Vector3i(2, 0, 2)),',
+        '\t"anim_tracks": anim.get_track_count(),',
+        '\t"anim_len": anim.length,',
+        '\t"has_fx": ap.has_animation("fx/temp_fx"),',
+        '}',
+        's.free()',
+        'return out',
+      ].join("\n"),
+    );
+    expect(structsCheck.ok).toBe(true);
+    expect(structsCheck.result).toEqual({
+      tile_kept: 0,
+      tile_erased: -1,
+      grid_item: 0,
+      grid_orient: 10,
+      grid_erased: -1,
+      anim_tracks: 5,
+      anim_len: 1.5,
+      has_fx: true,
+    });
+
+    // Remove animation from named library & guard wrong node types atomically.
+    const removeAnim = await patchScene(godot, proj.dir, "res://structs.tscn", [
+      { op: "set_animation", nodePath: "Anim", library: "fx", name: "temp_fx", remove: true },
+    ]);
+    expect(removeAnim.ok).toBe(true);
+    const fxGone = await runHeadlessScript(
+      godot,
+      proj.dir,
+      'var s := (ResourceLoader.load("res://structs.tscn") as PackedScene).instantiate()\nvar has := (s.get_node("Anim") as AnimationPlayer).has_animation("fx/temp_fx")\ns.free()\nreturn has',
+    );
+    expect(fxGone.result).toBe(false);
+
+    for (const badOp of [
+      { op: "set_tilemap_cells" as const, nodePath: "Grid", cells: [] },
+      { op: "set_gridmap_cells" as const, nodePath: "Ground", cells: [] },
+      { op: "set_animation" as const, nodePath: "Ground", name: "x" },
+    ]) {
+      const badRes = await patchScene(godot, proj.dir, "res://structs.tscn", [badOp]);
+      expect(badRes.ok).toBe(false);
+      expect(badRes.appliedOps).toBe(0);
+    }
   });
 });

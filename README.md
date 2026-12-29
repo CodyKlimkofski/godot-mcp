@@ -106,16 +106,17 @@ args = ["-y", "@codyklim/godot-mcp"]
 - **`until` stop triggers:** `game_step` can stop early on `expression` (truthy GDScript expression), `onNewError`, `uiNodeVisible`, or `timeoutMs`.
 - **Native filmstrips:** Set `capture: "filmstrip"` and `filmstripFrames` (1–9) to composite sampled frames inside GDScript via `Image.blit_rect` into a single PNG contact sheet.
 
-## 14-Tool Reference
+## 15-Tool Reference
 
 | Tool | Description | Parameters |
 | --- | --- | --- |
 | `project_info` | Inspect `project.godot`, Godot version, main scene, viewport, renderer, autoloads, `InputMap`, `.tscn`/`.gd` files | `projectPath?` |
 | `godot_api_docs` | Look up cached Godot ClassDB docs for the active local Godot version | `className?`, `member?`, `search?` |
-| `project_diagnostics` | Validate `.gd` scripts and scenes headlessly, optionally running `--import` first | `projectPath?`, `runImport?`, `scriptsOnly?` |
+| `project_diagnostics` | Validate `.gd` scripts, `.tscn`/`.scn` scenes, and `.tres`/`.res` resources headlessly (with `--debug` GDScript warnings and broken `uid://` detection) | `projectPath?`, `runImport?`, `scriptsOnly?`, `includeWarnings?` |
 | `project_settings_patch` | Patch `project.godot` keys, `*res://...` autoloads, and `InputMap` actions via `ConfigFile` | `projectPath?`, `set?`, `autoloads?`, `inputActions?` |
-| `scene_inspect` | Inspect `.tscn`/`.scn`/`.tres` node hierarchy, scripts, non-default properties, groups, signals, ext resources | `projectPath?`, `scenePath`, `maxDepth?` |
-| `scene_patch` | Apply batched atomic ops (`create_scene`, `add_node`, `instance_scene`, `modify_node`, `remove_node`, `reparent_node`, `connect_signal`, `disconnect_signal`, `add_collision_shape`) | `projectPath?`, `scenePath`, `ops` |
+| `scene_inspect` | Inspect `.tscn`/`.scn`/`.tres` node hierarchy, UID, scripts, non-default properties, groups, signals, ext resources | `projectPath?`, `scenePath`, `maxDepth?` |
+| `scene_patch` | Apply batched atomic ops (`create_scene`, `add_node`, `instance_scene`, `modify_node`, `remove_node`, `reparent_node`, `connect_signal`, `disconnect_signal`, `add_collision_shape`, `set_collision_layers`, `set_tilemap_cells`, `set_gridmap_cells`, `set_animation`) with inline `SubResource` and `uid://`-safe saving | `projectPath?`, `scenePath`, `ops` |
+| `resource_patch` | Atomically create or patch `.tres`/`.res` resources (`create_resource`, `set_properties`, `set_theme_item`) including `StandardMaterial3D`, `ShaderMaterial`, `Theme`, `StyleBoxFlat`, custom `Resource` subclasses, and `uid://`-safe saving | `projectPath?`, `resourcePath`, `ops` |
 | `run_headless_script` | Run a GDScript snippet inside `func run(tree: SceneTree)` headlessly | `projectPath?`, `code`, `timeoutMs?` |
 | `game_launch` | Launch the game window with transient pilot injection, optionally frozen on frame 1 | `projectPath?`, `scene?`, `resolution?`, `position?`, `startPaused?`, `timeoutMs?` |
 | `game_step` | Unfreeze, run input `actions`, advance `frames`/`durationMs`, check `until`, capture `final`/`filmstrip`/`none` PNG, auto-freeze | `actions?`, `durationMs?`, `frames?`, `timeScale?`, `until?`, `capture?`, `filmstripFrames?`, `freezeAfter?`, `timeoutMs?` |

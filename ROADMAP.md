@@ -25,11 +25,11 @@
 
 ---
 
-## `0.3.0` — Real-World Authoring Depth (Resources & Game Structures)
+## `0.3.0` — Real-World Authoring Depth (Resources & Game Structures) *(Shipped)*
 
-- **Resource & SubResource authoring:** Create and edit `.tres` resources (`StandardMaterial3D`, `ShaderMaterial`, `Theme`, `StyleBoxFlat`, custom `Resource` subclasses) and inline `SubResource` properties with `uid://`-safe linking.
-- **High-leverage game structures:** Structured authoring support for `TileMapLayer`, `GridMap`, collision layers/masks, and `AnimationPlayer` tracks without tool bloat.
-- **Richer static diagnostics:** Surface GDScript warnings (unused variables, unsafe lines, broken `uid://` references) alongside hard errors in `project_diagnostics`.
+- **Resource & SubResource authoring:** Added `resource_patch` (15 tools total) to create and edit `.tres`/`.res` resources (`StandardMaterial3D`, `ShaderMaterial`, `Theme`, `StyleBoxFlat`, custom `Resource` subclasses), plus recursive inline `SubResource` coercion and `uid://`-safe saving across both `scene_patch` and `resource_patch`.
+- **High-leverage game structures:** Added `set_collision_layers` (2D/3D numeric + named layers), `set_tilemap_cells`, `set_gridmap_cells`, and `set_animation` (`value`, `position_3d`, `rotation_3d`, `scale_3d`, `method`, `bezier`, `audio`, `animation` tracks) to `scene_patch`.
+- **Richer static diagnostics:** `project_diagnostics` now validates `.tres`/`.res` files, runs Godot with `--debug` to surface GDScript warnings (unused/unsafe when enabled), detects broken/mismatched `uid://` references, and reports `errorCount` / `warningCount` (`includeWarnings` opt-out).
 
 ---
 

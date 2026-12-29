@@ -1,7 +1,13 @@
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
-import type { DiagnosticItem, GodotBinaryInfo, ScenePatchOp } from "../types.js";
+import type {
+  DiagnosticItem,
+  GodotBinaryInfo,
+  ResourcePatchOp,
+  ResourcePatchResult,
+  ScenePatchOp,
+} from "../types.js";
 import { resolveGdscriptAssetPath } from "../godot/locator.js";
 import { resolveProjectPath } from "../godot/project.js";
 import { runGodotHeadless } from "../godot/runner.js";
@@ -33,6 +39,7 @@ export interface SceneExtResource {
 
 export interface SceneInspectResult {
   scenePath: string;
+  uid?: string;
   root: SceneInspectNode;
   connections: SceneInspectConnection[];
   extResources: SceneExtResource[];
@@ -215,10 +222,106 @@ export async function inspectScene(
 
   return {
     scenePath: result.scenePath,
+    ...(result.uid ? { uid: result.uid } : {}),
     root: result.root,
     connections: result.connections ?? [],
     extResources: result.extResources ?? [],
   };
+}
+
+const INLINE_RESOURCE_KEYS = new Set([
+  "type",
+  "scriptPath",
+  "properties",
+  "themeItems",
+  "resourceLocalToScene",
+]);
+
+function isInlineResourceSpec(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  const obj = value as Record<string, unknown>;
+  const hasType = typeof obj.type === "string" && obj.type.trim().length > 0;
+  const hasScript = typeof obj.scriptPath === "string" && obj.scriptPath.trim().length > 0;
+  if (!hasType && !hasScript) return false;
+  return Object.keys(obj).every((k) => INLINE_RESOURCE_KEYS.has(k));
+}
+
+async function normalizeInlineResourcePaths(
+  resolvedProject: string,
+  value: unknown,
+  label: string,
+): Promise<unknown> {
+  if (Array.isArray(value)) {
+    const out: unknown[] = [];
+    for (let i = 0; i < value.length; i++) {
+      out.push(await normalizeInlineResourcePaths(resolvedProject, value[i], `${label}[${i}]`));
+    }
+    return out;
+  }
+  if (!value || typeof value !== "object") {
+    return value;
+  }
+  const obj = value as Record<string, unknown>;
+  if (isInlineResourceSpec(obj)) {
+    const next: Record<string, unknown> = { ...obj };
+    if (typeof obj.scriptPath === "string" && obj.scriptPath.length > 0) {
+      next.scriptPath = await resolveProjectResourcePath(
+        resolvedProject,
+        obj.scriptPath,
+        `${label}.scriptPath`,
+      );
+    }
+    if (obj.properties && typeof obj.properties === "object" && !Array.isArray(obj.properties)) {
+      const nextProps: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(obj.properties as Record<string, unknown>)) {
+        nextProps[k] = await normalizeInlineResourcePaths(
+          resolvedProject,
+          v,
+          `${label}.properties.${k}`,
+        );
+      }
+      next.properties = nextProps;
+    }
+    if (Array.isArray(obj.themeItems)) {
+      const nextItems: unknown[] = [];
+      for (let i = 0; i < obj.themeItems.length; i++) {
+        const item = obj.themeItems[i];
+        if (item && typeof item === "object" && !Array.isArray(item)) {
+          const itemObj = item as Record<string, unknown>;
+          nextItems.push({
+            ...itemObj,
+            value: await normalizeInlineResourcePaths(
+              resolvedProject,
+              itemObj.value,
+              `${label}.themeItems[${i}].value`,
+            ),
+          });
+        } else {
+          nextItems.push(item);
+        }
+      }
+      next.themeItems = nextItems;
+    }
+    return next;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    out[k] = await normalizeInlineResourcePaths(resolvedProject, v, `${label}.${k}`);
+  }
+  return out;
+}
+
+async function normalizePropertiesMap(
+  resolvedProject: string,
+  props: Record<string, unknown> | undefined,
+  label: string,
+): Promise<Record<string, unknown> | undefined> {
+  if (!props) return undefined;
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(props)) {
+    out[k] = await normalizeInlineResourcePaths(resolvedProject, v, `${label}.${k}`);
+  }
+  return out;
 }
 
 export async function patchScene(
@@ -226,30 +329,70 @@ export async function patchScene(
   projectPath: string,
   scenePath: string,
   ops: ScenePatchOp[],
-): Promise<{ ok: boolean; scenePath: string; appliedOps: number; diagnostics: DiagnosticItem[] }> {
+): Promise<{ ok: boolean; scenePath: string; uid?: string; appliedOps: number; diagnostics: DiagnosticItem[] }> {
   const resolvedProject = await resolveProjectPath(projectPath);
   const resScenePath = await resolveProjectResourcePath(resolvedProject, scenePath, "scenePath");
 
   const normalizedOps: ScenePatchOp[] = [];
-  for (const op of ops) {
+  for (let idx = 0; idx < ops.length; idx++) {
+    const op = ops[idx];
+    const nextOp = { ...op } as Record<string, unknown>;
     if ("scriptPath" in op && typeof op.scriptPath === "string" && op.scriptPath.length > 0) {
-      normalizedOps.push({
-        ...op,
-        scriptPath: await resolveProjectResourcePath(resolvedProject, op.scriptPath, "scriptPath"),
-      });
-    } else if (op.op === "instance_scene") {
-      normalizedOps.push({
-        ...op,
-        scenePath: await resolveProjectResourcePath(resolvedProject, op.scenePath, "scenePath"),
-      });
-    } else {
-      normalizedOps.push(op);
+      nextOp.scriptPath = await resolveProjectResourcePath(resolvedProject, op.scriptPath, `ops[${idx}].scriptPath`);
     }
+    if (op.op === "instance_scene") {
+      nextOp.scenePath = await resolveProjectResourcePath(resolvedProject, op.scenePath, `ops[${idx}].scenePath`);
+    }
+    if ("properties" in op && op.properties) {
+      nextOp.properties = await normalizePropertiesMap(resolvedProject, op.properties, `ops[${idx}].properties`);
+    }
+    if (op.op === "add_collision_shape" && op.shapeParams) {
+      nextOp.shapeParams = await normalizePropertiesMap(resolvedProject, op.shapeParams, `ops[${idx}].shapeParams`);
+    }
+    if (op.op === "set_tilemap_cells" && typeof op.tileSetPath === "string" && op.tileSetPath.length > 0) {
+      nextOp.tileSetPath = await resolveProjectResourcePath(resolvedProject, op.tileSetPath, `ops[${idx}].tileSetPath`);
+    }
+    if (op.op === "set_gridmap_cells" && typeof op.meshLibraryPath === "string" && op.meshLibraryPath.length > 0) {
+      nextOp.meshLibraryPath = await resolveProjectResourcePath(
+        resolvedProject,
+        op.meshLibraryPath,
+        `ops[${idx}].meshLibraryPath`,
+      );
+    }
+    if (op.op === "set_animation" && Array.isArray(op.tracks)) {
+      const nextTracks = [];
+      for (let t = 0; t < op.tracks.length; t++) {
+        const track = op.tracks[t];
+        const nextKeys = [];
+        for (let k = 0; k < track.keys.length; k++) {
+          const key = track.keys[k];
+          const nextKey = { ...key };
+          if (track.type === "audio" && typeof key.stream === "string" && key.stream.length > 0 && !key.stream.startsWith("uid://")) {
+            nextKey.stream = await resolveProjectResourcePath(
+              resolvedProject,
+              key.stream,
+              `ops[${idx}].tracks[${t}].keys[${k}].stream`,
+            );
+          } else if (track.type === "value" && key.value !== undefined) {
+            nextKey.value = await normalizeInlineResourcePaths(
+              resolvedProject,
+              key.value,
+              `ops[${idx}].tracks[${t}].keys[${k}].value`,
+            );
+          }
+          nextKeys.push(nextKey);
+        }
+        nextTracks.push({ ...track, keys: nextKeys });
+      }
+      nextOp.tracks = nextTracks;
+    }
+    normalizedOps.push(nextOp as ScenePatchOp);
   }
 
   const { result, run } = await runSceneOps<{
     ok: boolean;
     scenePath?: string;
+    uid?: string;
     appliedOps?: number;
     error?: string;
   }>(godot, resolvedProject, {
@@ -265,6 +408,77 @@ export async function patchScene(
   return {
     ok,
     scenePath: result?.scenePath ?? resScenePath,
+    ...(ok && result?.uid ? { uid: result.uid } : {}),
+    appliedOps: ok ? (result?.appliedOps ?? ops.length) : 0,
+    diagnostics,
+  };
+}
+
+export async function patchResource(
+  godot: GodotBinaryInfo,
+  projectPath: string,
+  resourcePath: string,
+  ops: ResourcePatchOp[],
+): Promise<ResourcePatchResult> {
+  const resolvedProject = await resolveProjectPath(projectPath);
+  const resPath = await resolveProjectResourcePath(resolvedProject, resourcePath, "resourcePath");
+  if (!resPath.endsWith(".tres") && !resPath.endsWith(".res")) {
+    throw new Error(`resourcePath must end with .tres or .res: ${resourcePath}`);
+  }
+
+  const normalizedOps: ResourcePatchOp[] = [];
+  for (let idx = 0; idx < ops.length; idx++) {
+    const op = ops[idx];
+    if (op.op === "create_resource") {
+      normalizedOps.push({
+        ...op,
+        ...(typeof op.scriptPath === "string" && op.scriptPath.length > 0
+          ? { scriptPath: await resolveProjectResourcePath(resolvedProject, op.scriptPath, `ops[${idx}].scriptPath`) }
+          : {}),
+        ...(op.properties
+          ? { properties: await normalizePropertiesMap(resolvedProject, op.properties, `ops[${idx}].properties`) }
+          : {}),
+      });
+    } else if (op.op === "set_properties") {
+      normalizedOps.push({
+        ...op,
+        ...(typeof op.scriptPath === "string" && op.scriptPath.length > 0
+          ? { scriptPath: await resolveProjectResourcePath(resolvedProject, op.scriptPath, `ops[${idx}].scriptPath`) }
+          : {}),
+        ...(op.properties
+          ? { properties: await normalizePropertiesMap(resolvedProject, op.properties, `ops[${idx}].properties`) }
+          : {}),
+      });
+    } else {
+      normalizedOps.push({
+        ...op,
+        value: await normalizeInlineResourcePaths(resolvedProject, op.value, `ops[${idx}].value`),
+      });
+    }
+  }
+
+  const { result, run } = await runSceneOps<{
+    ok: boolean;
+    resourcePath?: string;
+    resourceType?: string;
+    uid?: string;
+    appliedOps?: number;
+    error?: string;
+  }>(godot, resolvedProject, {
+    op: "patch_resource",
+    resourcePath: resPath,
+    ops: normalizedOps,
+  });
+
+  const failed = run.timedOut || run.exitCode !== 0 || !result?.ok;
+  const diagnostics = collectDiagnostics(run, failed ? result?.error : undefined, "Resource patch timed out");
+  const ok = !failed && !diagnostics.some((d) => d.severity === "error");
+
+  return {
+    ok,
+    resourcePath: result?.resourcePath ?? resPath,
+    ...(ok && result?.resourceType ? { resourceType: result.resourceType } : {}),
+    ...(ok && result?.uid ? { uid: result.uid } : {}),
     appliedOps: ok ? (result?.appliedOps ?? ops.length) : 0,
     diagnostics,
   };

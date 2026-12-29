@@ -57,6 +57,24 @@ describe("parseGodotStderr", () => {
     });
     expect(items[1].message).toContain("Failed to instantiate an autoload");
   });
+
+  it("extracts res:// file and line from Godot text-resource invalid UID warnings", () => {
+    const sample = [
+      "WARNING: res://scenes/main.tscn:2 - ext_resource, invalid UID: uid://bogus99999999 - using text path instead: res://main.gd",
+      "     at: load (scene/resources/resource_format_text.cpp:501)",
+    ].join("\n");
+
+    const items = parseGodotStderr(sample);
+    expect(items).toHaveLength(1);
+    expect(items[0]).toMatchObject({
+      source: "stderr",
+      severity: "warning",
+      errorType: "warning",
+      file: "res://scenes/main.tscn",
+      line: 2,
+    });
+    expect(items[0].message).toContain("invalid UID");
+  });
 });
 
 describe("buildGodotEnv & resolveGdscriptAssetPath", () => {

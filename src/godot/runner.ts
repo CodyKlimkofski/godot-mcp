@@ -13,6 +13,7 @@ const BENIGN_NOISE_PATTERNS = [
 const HEADER_REGEX =
   /^(SCRIPT ERROR|SHADER ERROR|USER ERROR|USER WARNING|ERROR|WARNING):\s*(.+)$/;
 const AT_REGEX = /^\s+at:\s+(.+?)\s+\((.+):(\d+)\)\s*$/;
+const RES_PREFIX_REGEX = /^(res:\/\/[^:\s]+):(\d+)\s*[-:]/;
 
 function isNoise(text: string): boolean {
   return BENIGN_NOISE_PATTERNS.some((pattern) => text.includes(pattern));
@@ -47,6 +48,7 @@ export function parseGodotStderr(stderr: string): DiagnosticItem[] {
               ? "warning"
               : "error";
 
+      const resMatch = RES_PREFIX_REGEX.exec(message);
       current = {
         item: {
           kind: "error",
@@ -54,6 +56,7 @@ export function parseGodotStderr(stderr: string): DiagnosticItem[] {
           source: "stderr",
           errorType,
           message,
+          ...(resMatch ? { file: resMatch[1], line: Number(resMatch[2]) } : {}),
         },
         rawBlock: line,
       };

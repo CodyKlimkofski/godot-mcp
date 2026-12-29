@@ -5,6 +5,7 @@ import fs from "node:fs/promises";
 import { locateGodot } from "../../src/godot/locator.js";
 import { getProjectInfo, resolveProjectPath, runProjectDiagnostics } from "../../src/godot/project.js";
 import { GodotDocsCache } from "../../src/godot/docs-cache.js";
+import { patchResource, patchScene } from "../../src/scene/scene-service.js";
 import { createTempGodotProject } from "../helpers/fixture-project.js";
 
 const cleanups: Array<() => Promise<void>> = [];
@@ -123,5 +124,83 @@ describe("docs cache & static diagnostics", () => {
     );
     expect(failingImportDiag.ok).toBe(false);
     expect(failingImportDiag.diagnostics.some((d) => d.severity === "error" && d.message.includes("--import"))).toBe(true);
+  });
+
+  it("surfaces GDScript warnings, broken/mismatched uid:// references, and broken .tres files with zero scene_ops.gd noise", async () => {
+    const godot = await locateGodot();
+    const proj = await createTempGodotProject({
+      "project.godot": [
+        "config_version=5",
+        "[application]",
+        'config/name="Diag030"',
+        "[debug]",
+        "gdscript/warnings/unused_variable=1",
+        "gdscript/warnings/unused_parameter=1",
+        "gdscript/warnings/unsafe_method_access=1",
+        "",
+      ].join("\n"),
+      "warn_script.gd": [
+        "extends Node",
+        "func demo(unused_param, v: Variant) -> void:",
+        "\tvar unused_var := 1",
+        "\tv.nonexistent_call()",
+        "",
+      ].join("\n"),
+      "uid_ref.gd": [
+        "extends Node",
+        'const MISSING_UID := "uid://deadbeef00001"',
+        "",
+      ].join("\n"),
+    });
+    cleanups.push(proj.cleanup);
+
+    // Create a valid resource with a real UID and link it from a scene — must emit zero warnings.
+    const matRes = await patchResource(godot, proj.dir, "res://good_mat.tres", [
+      { op: "create_resource", resourceType: "StandardMaterial3D", properties: { roughness: 0.4 } },
+    ]);
+    expect(matRes.ok).toBe(true);
+    expect(matRes.uid).toMatch(/^uid:\/\//);
+
+    const sceneRes = await patchScene(godot, proj.dir, "res://good_scene.tscn", [
+      { op: "create_scene", rootType: "Node3D", rootName: "Root" },
+      { op: "add_node", parentPath: ".", name: "Mesh", type: "MeshInstance3D", properties: { material_override: matRes.uid } },
+    ]);
+    expect(sceneRes.ok).toBe(true);
+
+    // Add a scene with a mismatched/stale UID pointing to good_mat.tres.
+    await fs.writeFile(
+      path.join(proj.dir, "stale_uid.tscn"),
+      '[gd_scene format=3]\n[ext_resource type="StandardMaterial3D" uid="uid://staleuid99999" path="res://good_mat.tres" id="1"]\n[node name="Stale" type="MeshInstance3D"]\nmaterial_override = ExtResource("1")\n',
+      "utf8",
+    );
+
+    const diag = await runProjectDiagnostics(godot, proj.dir);
+    expect(diag.ok).toBe(true);
+    expect(diag.errorCount).toBe(0);
+    expect(diag.warningCount).toBeGreaterThanOrEqual(4);
+    expect(diag.diagnostics.some((d) => d.file?.includes("scene_ops.gd"))).toBe(false);
+    expect(diag.diagnostics.some((d) => d.severity === "warning" && d.file === "res://warn_script.gd" && d.line === 2)).toBe(true);
+    expect(diag.diagnostics.some((d) => d.severity === "warning" && d.file === "res://warn_script.gd" && d.line === 3)).toBe(true);
+    expect(diag.diagnostics.some((d) => d.severity === "warning" && d.file === "res://warn_script.gd" && d.line === 4)).toBe(true);
+    expect(diag.diagnostics.some((d) => d.severity === "warning" && d.file === "res://uid_ref.gd" && d.code === "broken_uid")).toBe(true);
+    expect(diag.diagnostics.some((d) => d.severity === "warning" && d.file === "res://stale_uid.tscn" && d.line === 2)).toBe(true);
+    // Valid good_mat.tres and good_scene.tscn must not emit warnings.
+    expect(diag.diagnostics.some((d) => d.file === "res://good_mat.tres" || d.file === "res://good_scene.tscn")).toBe(false);
+
+    // includeWarnings: false suppresses all warnings.
+    const noWarnDiag = await runProjectDiagnostics(godot, proj.dir, { includeWarnings: false });
+    expect(noWarnDiag.ok).toBe(true);
+    expect(noWarnDiag.warningCount).toBe(0);
+    expect(noWarnDiag.diagnostics).toEqual([]);
+
+    // Broken .tres fails when scriptsOnly is false, and is skipped when scriptsOnly is true.
+    await fs.writeFile(path.join(proj.dir, "broken.tres"), '[gd_resource type="StandardMaterial3D" format=3]\n[resource\n', "utf8");
+    const brokenTresDiag = await runProjectDiagnostics(godot, proj.dir, { includeWarnings: false });
+    expect(brokenTresDiag.ok).toBe(false);
+    expect(brokenTresDiag.errorCount).toBeGreaterThanOrEqual(1);
+
+    const scriptsOnlyDiag = await runProjectDiagnostics(godot, proj.dir, { scriptsOnly: true, includeWarnings: false });
+    expect(scriptsOnlyDiag.ok).toBe(true);
+    expect(scriptsOnlyDiag.errorCount).toBe(0);
   });
 });

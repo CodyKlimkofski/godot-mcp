@@ -194,11 +194,18 @@ function parseInputAction(name: string, rawVal: string): ProjectInputAction {
   };
 }
 
+interface ProjectAssets {
+  scenes: string[];
+  scripts: string[];
+  resources: string[];
+  uidSidecars: string[];
+}
+
 async function collectProjectAssets(
   rootDir: string,
   relDir = "",
-  out: { scenes: string[]; scripts: string[] } = { scenes: [], scripts: [] },
-): Promise<{ scenes: string[]; scripts: string[] }> {
+  out: ProjectAssets = { scenes: [], scripts: [], resources: [], uidSidecars: [] },
+): Promise<ProjectAssets> {
   const absDir = relDir ? path.join(rootDir, relDir) : rootDir;
   const entries = await fs.readdir(absDir, { withFileTypes: true });
   for (const entry of entries) {
@@ -211,11 +218,17 @@ async function collectProjectAssets(
         out.scenes.push(`res://${relPosix}`);
       } else if (entry.name.endsWith(".gd") || entry.name.endsWith(".cs")) {
         out.scripts.push(`res://${relPosix}`);
+      } else if (entry.name.endsWith(".tres") || entry.name.endsWith(".res")) {
+        out.resources.push(`res://${relPosix}`);
+      } else if (entry.name.endsWith(".uid")) {
+        out.uidSidecars.push(`res://${relPosix}`);
       }
     }
   }
   out.scenes.sort();
   out.scripts.sort();
+  out.resources.sort();
+  out.uidSidecars.sort();
   return out;
 }
 
@@ -224,6 +237,7 @@ async function runSceneOps<T>(
   projectPath: string,
   request: Record<string, unknown>,
   timeoutMs = 30_000,
+  extraArgs: string[] = [],
 ): Promise<{ result: T | null; run: Awaited<ReturnType<typeof runGodotHeadless>> }> {
   const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), "godot-mcp-ops-"));
   const reqFile = path.join(tmpDir, "req.json");
@@ -233,7 +247,7 @@ async function runSceneOps<T>(
     const run = await runGodotHeadless({
       godot,
       projectPath,
-      args: ["-s", resolveGdscriptAssetPath("scene_ops.gd")],
+      args: [...extraArgs, "-s", resolveGdscriptAssetPath("scene_ops.gd")],
       env: {
         GODOT_MCP_REQ_FILE: reqFile,
         GODOT_MCP_RES_FILE: resFile,
@@ -322,13 +336,173 @@ function dedupeDiagnostics(items: DiagnosticItem[]): DiagnosticItem[] {
   return out;
 }
 
+interface UidReference {
+  uid: string;
+  file: string;
+  line: number;
+}
+
+interface UidScanResult {
+  references: UidReference[];
+  mismatches: DiagnosticItem[];
+}
+
+const HEADER_UID_REGEX = /^\[gd_(?:scene|resource)[^\]]*\buid="(uid:\/\/[^"]+)"/;
+const EXT_RESOURCE_UID_PATH_REGEX =
+  /^\[ext_resource\b(?=[^\]]*\buid="(uid:\/\/[^"]+)")(?=[^\]]*\bpath="(res:\/\/[^"]+)")/;
+const UID_TOKEN_REGEX = /uid:\/\/[a-z0-9]+/g;
+
+function resToAbs(resolvedRoot: string, resPath: string): string {
+  return path.join(resolvedRoot, ...resPath.slice("res://".length).split("/"));
+}
+
+async function scanProjectUidReferences(
+  resolvedPath: string,
+  assets: ProjectAssets,
+  scriptsOnly: boolean,
+): Promise<UidScanResult> {
+  const fileToUid = new Map<string, string>();
+  const uidToFile = new Map<string, string>();
+
+  // 1. Read declared UIDs from .uid sidecars.
+  for (const sidecarRes of assets.uidSidecars) {
+    try {
+      const uid = (await fs.readFile(resToAbs(resolvedPath, sidecarRes), "utf8")).trim();
+      if (uid.startsWith("uid://")) {
+        const targetRes = sidecarRes.slice(0, -4);
+        fileToUid.set(targetRes, uid);
+        uidToFile.set(uid, targetRes);
+      }
+    } catch {
+      // ignore unreadable sidecar
+    }
+  }
+
+  // 2. Read header UIDs from .tscn / .tres files.
+  const textResourceFiles = [...assets.scenes, ...assets.resources].filter(
+    (p) => p.endsWith(".tscn") || p.endsWith(".tres"),
+  );
+  const fileContents = new Map<string, string>();
+  for (const resPath of textResourceFiles) {
+    try {
+      const text = await fs.readFile(resToAbs(resolvedPath, resPath), "utf8");
+      fileContents.set(resPath, text);
+      const firstLines = text.split(/\r?\n/, 8);
+      for (const line of firstLines) {
+        const trimmed = line.trim();
+        if (!trimmed) continue;
+        const m = HEADER_UID_REGEX.exec(trimmed);
+        if (m) {
+          fileToUid.set(resPath, m[1]);
+          uidToFile.set(m[1], resPath);
+        }
+        break;
+      }
+    } catch {
+      // ignore unreadable resource
+    }
+  }
+
+  const references: UidReference[] = [];
+  const mismatches: DiagnosticItem[] = [];
+
+  const scanFile = (resPath: string, text: string, isTextResource: boolean) => {
+    const lines = text.split(/\r?\n/);
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i];
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      // Skip the file's own declaration header UID line.
+      if (isTextResource && i < 8 && (trimmed.startsWith("[gd_scene") || trimmed.startsWith("[gd_resource"))) {
+        continue;
+      }
+      if (isTextResource && trimmed.startsWith("[ext_resource")) {
+        const extMatch = EXT_RESOURCE_UID_PATH_REGEX.exec(trimmed);
+        if (extMatch) {
+          const [, refUid, refPath] = extMatch;
+          const declaredUid = fileToUid.get(refPath);
+          if (declaredUid && declaredUid !== refUid) {
+            mismatches.push({
+              kind: "error",
+              severity: "warning",
+              source: "stderr",
+              errorType: "warning",
+              code: "broken_uid",
+              file: resPath,
+              line: i + 1,
+              message: `Mismatched UID '${refUid}' for '${refPath}' (expected '${declaredUid}')`,
+            });
+            continue;
+          }
+          if (!declaredUid && fileContents.has(refPath)) {
+            mismatches.push({
+              kind: "error",
+              severity: "warning",
+              source: "stderr",
+              errorType: "warning",
+              code: "broken_uid",
+              file: resPath,
+              line: i + 1,
+              message: `Stale or invalid UID '${refUid}' for '${refPath}' (target declares no UID)`,
+            });
+            continue;
+          }
+        }
+      }
+      UID_TOKEN_REGEX.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = UID_TOKEN_REGEX.exec(line)) !== null) {
+        references.push({ uid: match[0], file: resPath, line: i + 1 });
+      }
+    }
+  };
+
+  for (const gdPath of assets.scripts.filter((s) => s.endsWith(".gd"))) {
+    try {
+      const text = await fs.readFile(resToAbs(resolvedPath, gdPath), "utf8");
+      scanFile(gdPath, text, false);
+    } catch {
+      // ignore
+    }
+  }
+
+  if (!scriptsOnly) {
+    for (const [resPath, text] of fileContents.entries()) {
+      scanFile(resPath, text, true);
+    }
+    try {
+      const projectGodot = await fs.readFile(path.join(resolvedPath, "project.godot"), "utf8");
+      scanFile("res://project.godot", projectGodot, false);
+    } catch {
+      // ignore
+    }
+  }
+
+  return { references, mismatches };
+}
+
+function isInternalSceneOpsPath(file: string | undefined, sceneOpsPath: string): boolean {
+  if (!file) return false;
+  const normFile = file.replace(/\\/g, "/");
+  const normOps = sceneOpsPath.replace(/\\/g, "/");
+  return normFile === normOps || normFile.endsWith("/scene_ops.gd");
+}
+
 export async function runProjectDiagnostics(
   godot: GodotBinaryInfo,
   projectPath: string,
-  opts?: { runImport?: boolean; scriptsOnly?: boolean },
-): Promise<{ ok: boolean; diagnostics: DiagnosticItem[]; checkedFiles: number }> {
+  opts?: { runImport?: boolean; scriptsOnly?: boolean; includeWarnings?: boolean },
+): Promise<{
+  ok: boolean;
+  diagnostics: DiagnosticItem[];
+  checkedFiles: number;
+  errorCount: number;
+  warningCount: number;
+}> {
   const resolvedPath = await resolveProjectPath(projectPath);
+  const includeWarnings = opts?.includeWarnings ?? true;
   const diagnostics: DiagnosticItem[] = [];
+  const sceneOpsPath = resolveGdscriptAssetPath("scene_ops.gd");
 
   let importFailed = false;
   if (opts?.runImport) {
@@ -357,25 +531,73 @@ export async function runProjectDiagnostics(
 
   const assets = await collectProjectAssets(resolvedPath);
   const gdScripts = assets.scripts.filter((s) => s.endsWith(".gd"));
-  const pathsToCheck = opts?.scriptsOnly ? gdScripts : [...gdScripts, ...assets.scenes];
+  const pathsToCheck = opts?.scriptsOnly ? gdScripts : [...gdScripts, ...assets.scenes, ...assets.resources];
 
-  if (pathsToCheck.length === 0) {
-    const deduped = dedupeDiagnostics(diagnostics);
+  const uidScan = includeWarnings
+    ? await scanProjectUidReferences(resolvedPath, assets, Boolean(opts?.scriptsOnly))
+    : { references: [], mismatches: [] };
+  const uniqueReferencedUids = [...new Set(uidScan.references.map((r) => r.uid))];
+
+  if (pathsToCheck.length === 0 && uniqueReferencedUids.length === 0) {
+    const filtered = includeWarnings ? diagnostics : diagnostics.filter((d) => d.severity !== "warning");
+    const deduped = dedupeDiagnostics(filtered);
+    const errorCount = deduped.filter((d) => d.severity === "error").length;
+    const warningCount = deduped.filter((d) => d.severity === "warning").length;
     return {
-      ok: !importFailed && !deduped.some((d) => d.severity === "error"),
+      ok: !importFailed && errorCount === 0,
       diagnostics: deduped,
       checkedFiles: 0,
+      errorCount,
+      warningCount,
     };
   }
 
-  const { result, run } = await runSceneOps<{
+  let { result, run } = await runSceneOps<{
     ok: boolean;
     checkedFiles?: number;
     failedPaths?: string[];
+    brokenUids?: string[];
     error?: string;
-  }>(godot, resolvedPath, { op: "diagnostics", paths: pathsToCheck }, 60_000);
+  }>(
+    godot,
+    resolvedPath,
+    {
+      op: "diagnostics",
+      paths: pathsToCheck,
+      ...(includeWarnings && uniqueReferencedUids.length > 0 ? { uids: uniqueReferencedUids } : {}),
+    },
+    60_000,
+    includeWarnings ? ["--debug"] : [],
+  );
 
-  diagnostics.push(...run.diagnostics);
+  // Godot 4.7.x can SIGSEGV when --debug encounters a GDScript parse error during ResourceLoader.load().
+  // Retry once without --debug so hard parse errors are reported cleanly with exact file/line.
+  if (includeWarnings && (run.stderr.includes("handle_crash:") || (!result && run.exitCode !== 0 && !run.timedOut))) {
+    const fallback = await runSceneOps<{
+      ok: boolean;
+      checkedFiles?: number;
+      failedPaths?: string[];
+      brokenUids?: string[];
+      error?: string;
+    }>(
+      godot,
+      resolvedPath,
+      {
+        op: "diagnostics",
+        paths: pathsToCheck,
+        ...(uniqueReferencedUids.length > 0 ? { uids: uniqueReferencedUids } : {}),
+      },
+      60_000,
+      [],
+    );
+    result = fallback.result;
+    run = fallback.run;
+  }
+
+  for (const item of run.diagnostics) {
+    if (isInternalSceneOpsPath(item.file, sceneOpsPath)) continue;
+    diagnostics.push(item);
+  }
 
   for (const failedPath of result?.failedPaths ?? []) {
     if (!diagnostics.some((d) => d.severity === "error" && d.file === failedPath)) {
@@ -390,6 +612,34 @@ export async function runProjectDiagnostics(
     }
   }
 
+  if (includeWarnings) {
+    const hasWarningAt = (file: string, line: number) =>
+      diagnostics.some((d) => d.severity === "warning" && d.file === file && d.line === line);
+
+    for (const mismatch of uidScan.mismatches) {
+      if (mismatch.file && mismatch.line !== undefined && hasWarningAt(mismatch.file, mismatch.line)) {
+        continue;
+      }
+      diagnostics.push(mismatch);
+    }
+
+    const brokenUidSet = new Set(result?.brokenUids ?? []);
+    for (const ref of uidScan.references) {
+      if (!brokenUidSet.has(ref.uid)) continue;
+      if (hasWarningAt(ref.file, ref.line)) continue;
+      diagnostics.push({
+        kind: "error",
+        severity: "warning",
+        source: "stderr",
+        errorType: "warning",
+        code: "broken_uid",
+        file: ref.file,
+        line: ref.line,
+        message: `Unresolved or broken UID reference '${ref.uid}'`,
+      });
+    }
+  }
+
   if ((run.timedOut || run.exitCode !== 0 || !result?.ok) && !diagnostics.some((d) => d.severity === "error")) {
     diagnostics.push({
       kind: "error",
@@ -400,11 +650,16 @@ export async function runProjectDiagnostics(
     });
   }
 
-  const deduped = dedupeDiagnostics(diagnostics);
-  const ok = !importFailed && !run.timedOut && run.exitCode === 0 && !deduped.some((d) => d.severity === "error");
+  const finalItems = includeWarnings ? diagnostics : diagnostics.filter((d) => d.severity !== "warning");
+  const deduped = dedupeDiagnostics(finalItems);
+  const errorCount = deduped.filter((d) => d.severity === "error").length;
+  const warningCount = deduped.filter((d) => d.severity === "warning").length;
+  const ok = !importFailed && !run.timedOut && run.exitCode === 0 && errorCount === 0;
   return {
     ok,
     diagnostics: deduped,
     checkedFiles: result?.checkedFiles ?? pathsToCheck.length,
+    errorCount,
+    warningCount,
   };
 }
