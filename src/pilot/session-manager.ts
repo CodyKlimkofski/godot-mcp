@@ -1,9 +1,19 @@
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs/promises";
-import { buildGodotEnv } from "../godot/locator.js";
+import { buildGodotEnv, resolveGameLaunchCommand } from "../godot/locator.js";
 import { resolveProjectPath } from "../godot/project.js";
 import { parseGodotStderr } from "../godot/runner.js";
-import type { DiagnosticItem, GodotBinaryInfo, StepOptions, StepResult } from "../types.js";
+import type {
+  DiagnosticItem,
+  GodotBinaryInfo,
+  OverlapQuery,
+  RaycastQuery,
+  StepOptions,
+  StepResult,
+  TasAssertion,
+  TasFixture,
+  TasFixtureStep,
+} from "../types.js";
 import { NdjsonBridgeServer } from "./ndjson-server.js";
 import { OverrideInjector } from "./override-injector.js";
 
@@ -13,6 +23,8 @@ export interface LaunchOptions {
   resolution?: { width: number; height: number };
   position?: { x: number; y: number };
   startPaused?: boolean;
+  headless?: boolean;
+  disableLogger?: boolean;
   timeoutMs?: number;
   extraArgs?: string[];
 }
@@ -22,6 +34,7 @@ export interface LaunchResult {
   pid?: number;
   godotVersion?: string;
   paused: boolean;
+  displayMode?: "native" | "xvfb" | "headless";
   scene?: string;
   diagnostics: DiagnosticItem[];
 }
@@ -30,7 +43,10 @@ export interface InspectOptions {
   rootPath?: string;
   maxDepth?: number;
   includeControls?: boolean;
+  includeSpatial?: boolean;
   includePerformance?: boolean;
+  raycasts?: RaycastQuery[];
+  overlaps?: OverlapQuery[];
 }
 
 export interface LogFilter {
@@ -88,6 +104,16 @@ export class GameSessionManager {
   private projectPath: string | null = null;
   private tempHome: string | undefined;
   private stderrBuffer = "";
+  private stderrLineRemainder = "";
+  private pilotHasLogger = true;
+  private spawnDetached = false;
+  private recordedLaunch: TasFixture["launch"] | null = null;
+  private recordedSteps: Array<{
+    step: StepOptions;
+    stoppedBy: string;
+    imageBase64?: string;
+    diagnostics: DiagnosticItem[];
+  }> = [];
   private exitCode: number | null = null;
   private exitPromise: Promise<number | null> | null = null;
   private running = false;
@@ -155,6 +181,11 @@ export class GameSessionManager {
       const timeoutMs = opts.timeoutMs ?? 15_000;
 
       this.stderrBuffer = "";
+      this.stderrLineRemainder = "";
+      this.pilotHasLogger = godot.version.supportsLogger && !opts.disableLogger;
+      this.spawnDetached = false;
+      this.recordedLaunch = null;
+      this.recordedSteps = [];
       this.exitCode = null;
       this.projectPath = resolvedProject;
       this.paused = false;
@@ -177,26 +208,35 @@ export class GameSessionManager {
           throw new Error("Game launch aborted");
         }
 
-        const args: string[] = ["--path", resolvedProject, "--windowed"];
+        const godotArgs: string[] = ["--path", resolvedProject, "--windowed"];
         if (opts.resolution) {
-          args.push("--resolution", `${opts.resolution.width}x${opts.resolution.height}`);
+          godotArgs.push("--resolution", `${opts.resolution.width}x${opts.resolution.height}`);
         }
         if (opts.position) {
-          args.push("--position", `${opts.position.x},${opts.position.y}`);
+          godotArgs.push("--position", `${opts.position.x},${opts.position.y}`);
         }
         if (opts.scene) {
-          args.push("--scene", normalizeSceneArg(opts.scene));
+          godotArgs.push("--scene", normalizeSceneArg(opts.scene));
         }
         if (opts.extraArgs?.length) {
-          args.push(...opts.extraArgs);
+          godotArgs.push(...opts.extraArgs);
         }
 
-        const child = spawn(godot.path, args, {
+        const launchCmd = resolveGameLaunchCommand(godot.path, godotArgs, {
+          env: builtEnv.env,
+          headless: opts.headless,
+          resolution: opts.resolution,
+        });
+        this.spawnDetached = launchCmd.detached;
+
+        const child = spawn(launchCmd.command, launchCmd.args, {
           env: {
             ...builtEnv.env,
             GODOT_MCP_PORT: String(port),
             GODOT_MCP_START_PAUSED: opts.startPaused ? "1" : "0",
+            ...(opts.disableLogger ? { GODOT_MCP_DISABLE_LOGGER: "1" } : {}),
           },
+          detached: launchCmd.detached,
           stdio: ["ignore", "pipe", "pipe"],
         });
         this.child = child;
@@ -206,6 +246,21 @@ export class GameSessionManager {
         child.stderr.setEncoding("utf8");
         child.stderr.on("data", (chunk: string) => {
           this.stderrBuffer += chunk;
+          const combined = this.stderrLineRemainder + chunk;
+          const lines = combined.split(/\r?\n/);
+          this.stderrLineRemainder = lines.pop() ?? "";
+          if (!this.pilotHasLogger) {
+            let errorCount = 0;
+            for (const line of lines) {
+              const parsed = parseGodotStderr(line);
+              for (const item of parsed) {
+                if (item.severity === "error") errorCount++;
+              }
+            }
+            if (errorCount > 0) {
+              this.server?.notify("stderr_error", { count: errorCount });
+            }
+          }
         });
         child.stdout.resume();
 
@@ -259,13 +314,23 @@ export class GameSessionManager {
         await OverrideInjector.restore(resolvedProject);
 
         const { hello } = raceResult;
+        this.pilotHasLogger = Boolean(hello.hasLogger ?? (godot.version.supportsLogger && !opts.disableLogger));
         this.paused = Boolean(hello.paused ?? opts.startPaused ?? false);
+        const activeScene = typeof hello.scene === "string" && hello.scene.length > 0 ? hello.scene : opts.scene;
+        this.recordedLaunch = {
+          ...(activeScene ? { scene: activeScene } : {}),
+          ...(opts.resolution ? { resolution: opts.resolution } : {}),
+          ...(opts.position ? { position: opts.position } : {}),
+          ...(opts.startPaused !== undefined ? { startPaused: opts.startPaused } : {}),
+          ...(opts.headless !== undefined ? { headless: opts.headless } : {}),
+        };
         return {
           ok: true,
           pid: typeof hello.pid === "number" ? hello.pid : child.pid,
           godotVersion: typeof hello.godotVersion === "string" ? hello.godotVersion : godot.version.raw,
           paused: this.paused,
-          scene: typeof hello.scene === "string" && hello.scene.length > 0 ? hello.scene : opts.scene,
+          displayMode: launchCmd.displayMode,
+          scene: activeScene,
           diagnostics: startupDiagnostics,
         };
       } catch (err) {
@@ -301,9 +366,66 @@ export class GameSessionManager {
       timeoutMs,
     );
     this.paused = Boolean(res.paused);
-    return {
+    const stepResult: StepResult = {
       ...res,
       diagnostics: await this.collectDiagnosticsSince(beforeSeq, beforeStderrLen),
+    };
+    this.recordedSteps.push({
+      step: { ...opts },
+      stoppedBy: stepResult.stoppedBy,
+      imageBase64: stepResult.imageBase64,
+      diagnostics: stepResult.diagnostics,
+    });
+    return stepResult;
+  }
+
+  exportRecordedFixture(opts?: {
+    name?: string;
+    includeAssertions?: boolean;
+    baselinePrefix?: string;
+    maxDiffRatio?: number;
+  }): { fixture: TasFixture; baselines: Array<{ relPath: string; pngBase64: string }> } {
+    if (!this.recordedLaunch) {
+      throw new Error("No game session has been launched yet to export as a TAS fixture");
+    }
+    const includeAssertions = opts?.includeAssertions ?? true;
+    const prefix = (opts?.baselinePrefix ?? "").replace(/^\/+|\/+$/g, "");
+    const maxDiffRatio = opts?.maxDiffRatio ?? 0.01;
+    const baselines: Array<{ relPath: string; pngBase64: string }> = [];
+
+    const steps: TasFixtureStep[] = this.recordedSteps.map((rec, idx) => {
+      const assertions: TasAssertion[] = [];
+      if (includeAssertions) {
+        assertions.push({ type: "stopped_by", equals: rec.stoppedBy });
+        if (!rec.diagnostics.some((d) => d.severity === "error")) {
+          assertions.push({ type: "no_errors" });
+        }
+        if (rec.imageBase64 && rec.step.capture !== "none") {
+          const fileName = `step-${String(idx + 1).padStart(2, "0")}.png`;
+          const relPath = prefix ? `${prefix}/${fileName}` : fileName;
+          baselines.push({ relPath, pngBase64: rec.imageBase64 });
+          assertions.push({
+            type: "image_diff",
+            baselinePath: relPath,
+            maxDiffRatio,
+          });
+        }
+      }
+      return {
+        name: `step_${idx + 1}`,
+        step: rec.step,
+        ...(assertions.length > 0 ? { assertions } : {}),
+      };
+    });
+
+    return {
+      fixture: {
+        schemaVersion: 1,
+        ...(opts?.name ? { name: opts.name } : {}),
+        launch: { ...this.recordedLaunch },
+        steps,
+      },
+      baselines,
     };
   }
 
@@ -438,18 +560,32 @@ export class GameSessionManager {
     ]);
   }
 
+  private killChildSignal(signal: NodeJS.Signals): void {
+    const child = this.child;
+    if (!child) return;
+    if (this.spawnDetached && process.platform !== "win32" && child.pid) {
+      try {
+        process.kill(-child.pid, signal);
+        return;
+      } catch {
+        // Fall back to killing the direct child handle if process group is already gone.
+      }
+    }
+    child.kill(signal);
+  }
+
   private async terminateHungChild(): Promise<void> {
     const child = this.child;
     if (!child || !this.running) return;
     try {
-      child.kill("SIGTERM");
+      this.killChildSignal("SIGTERM");
     } catch {
       return;
     }
     const exitedAfterTerm = await this.waitForExit(1500);
     if (!exitedAfterTerm && this.running) {
       try {
-        child.kill("SIGKILL");
+        this.killChildSignal("SIGKILL");
       } catch {
         // Ignore ESRCH if process exited concurrently.
       }

@@ -208,10 +208,129 @@ export type PilotAction =
       state?: "click" | "press" | "release";
     }
   | { type: "mouse_move"; position: { x: number; y: number } }
+  | {
+      type: "drag";
+      from: { x: number; y: number };
+      to: { x: number; y: number };
+      button?: "left" | "right" | "middle";
+      steps?: number;
+    }
+  | {
+      type: "scroll";
+      position: { x: number; y: number };
+      direction: "up" | "down" | "left" | "right";
+      steps?: number;
+      factor?: number;
+    }
+  | {
+      type: "joypad_button";
+      button: number | string;
+      device?: number;
+      state?: "tap" | "press" | "release" | "hold";
+    }
+  | {
+      type: "joypad_axis";
+      axis: number | string;
+      value: number;
+      device?: number;
+      hold?: boolean;
+    }
   | { type: "action"; name: string; state?: "tap" | "press" | "release" | "hold" }
   | { type: "text"; text: string }
   | { type: "click_control"; target: string }
   | { type: "wait"; frames?: number; durationMs?: number };
+
+export interface Vec2Point {
+  x: number;
+  y: number;
+}
+
+export interface Vec3Point {
+  x: number;
+  y: number;
+  z: number;
+}
+
+export interface RaycastQuery {
+  dimension: "2d" | "3d";
+  from: Vec2Point | Vec3Point;
+  to: Vec2Point | Vec3Point;
+  collisionMask?: number;
+  collideWithAreas?: boolean;
+  collideWithBodies?: boolean;
+  excludePaths?: string[];
+}
+
+export interface OverlapQuery {
+  dimension: "2d" | "3d";
+  position: Vec2Point | Vec3Point;
+  radius?: number;
+  collisionMask?: number;
+  collideWithAreas?: boolean;
+  collideWithBodies?: boolean;
+  maxResults?: number;
+}
+
+export type TasAssertion =
+  | { type: "stopped_by"; equals: string }
+  | { type: "no_errors" }
+  | { type: "eval"; expression: string; equals?: unknown }
+  | {
+      type: "image_diff";
+      baselinePath: string;
+      maxDiffRatio?: number;
+      channelTolerance?: number;
+    };
+
+export interface TasFixtureStep {
+  name?: string;
+  step: StepOptions;
+  assertions?: TasAssertion[];
+}
+
+export interface TasFixture {
+  schemaVersion: 1;
+  name?: string;
+  launch: {
+    scene?: string;
+    resolution?: { width: number; height: number };
+    position?: { x: number; y: number };
+    startPaused?: boolean;
+    headless?: boolean;
+  };
+  steps: TasFixtureStep[];
+}
+
+export interface TasAssertionResult {
+  type: TasAssertion["type"];
+  ok: boolean;
+  message: string;
+  actual?: unknown;
+  expected?: unknown;
+  diffRatio?: number;
+}
+
+export interface TasReplayStepResult {
+  index: number;
+  name?: string;
+  ok: boolean;
+  stoppedBy: string;
+  framesAdvanced: number;
+  elapsedMs: number;
+  assertions: TasAssertionResult[];
+  diagnostics: DiagnosticItem[];
+}
+
+export interface TasReplayResult {
+  ok: boolean;
+  name?: string;
+  fixturePath?: string;
+  totalSteps: number;
+  passedSteps: number;
+  failedAssertions: number;
+  steps: TasReplayStepResult[];
+  diagnostics: DiagnosticItem[];
+}
 
 export interface UntilCondition {
   expression?: string;

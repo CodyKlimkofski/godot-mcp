@@ -28,10 +28,10 @@ brew install godot-mcp
 ### CLI Options & Godot Discovery
 
 ```text
-godot-mcp [doctor] [--project <path>] [--godot-path <path>] [--json] [-v|--version] [-h|--help]
+godot-mcp [doctor | replay <fixture.json>] [--project <path>] [--godot-path <path>] [--update-baselines] [--json] [-v|--version] [-h|--help]
 ```
 
-Run `npx -y @codyklim/godot-mcp doctor` (or `godot-mcp doctor`) to verify Node.js, Godot discovery, logger capability, display environment, and project detection in one command.
+Run `npx -y @codyklim/godot-mcp doctor` (or `godot-mcp doctor`) to verify Node.js, Godot discovery, logger capability, display environment (including `xvfb-run` on headless Linux), and project detection in one command. Run `godot-mcp replay <fixture.json>` to execute a recorded TAS fixture in CI with `stopped_by`, `no_errors`, `eval`, and pure-Node `image_diff` assertions.
 
 Godot binary discovery checks `--godot-path`, `GODOT_PATH`, `PATH` (`godot`, `godot4`), and standard platform locations (`/opt/homebrew/bin/godot`, `/Applications/Godot*.app/Contents/MacOS/Godot`, `/usr/bin/godot*`).
 
@@ -106,7 +106,7 @@ args = ["-y", "@codyklim/godot-mcp"]
 - **`until` stop triggers:** `game_step` can stop early on `expression` (truthy GDScript expression), `onNewError`, `uiNodeVisible`, or `timeoutMs`.
 - **Native filmstrips:** Set `capture: "filmstrip"` and `filmstripFrames` (1–9) to composite sampled frames inside GDScript via `Image.blit_rect` into a single PNG contact sheet.
 
-## 15-Tool Reference
+## 16-Tool Reference
 
 | Tool | Description | Parameters |
 | --- | --- | --- |
@@ -118,12 +118,13 @@ args = ["-y", "@codyklim/godot-mcp"]
 | `scene_patch` | Apply batched atomic ops (`create_scene`, `add_node`, `instance_scene`, `modify_node`, `remove_node`, `reparent_node`, `connect_signal`, `disconnect_signal`, `add_collision_shape`, `set_collision_layers`, `set_tilemap_cells`, `set_gridmap_cells`, `set_animation`) with inline `SubResource` and `uid://`-safe saving | `projectPath?`, `scenePath`, `ops` |
 | `resource_patch` | Atomically create or patch `.tres`/`.res` resources (`create_resource`, `set_properties`, `set_theme_item`) including `StandardMaterial3D`, `ShaderMaterial`, `Theme`, `StyleBoxFlat`, custom `Resource` subclasses, and `uid://`-safe saving | `projectPath?`, `resourcePath`, `ops` |
 | `run_headless_script` | Run a GDScript snippet inside `func run(tree: SceneTree)` headlessly | `projectPath?`, `code`, `timeoutMs?` |
-| `game_launch` | Launch the game window with transient pilot injection, optionally frozen on frame 1 | `projectPath?`, `scene?`, `resolution?`, `position?`, `startPaused?`, `timeoutMs?` |
-| `game_step` | Unfreeze, run input `actions`, advance `frames`/`durationMs`, check `until`, capture `final`/`filmstrip`/`none` PNG, auto-freeze | `actions?`, `durationMs?`, `frames?`, `timeScale?`, `until?`, `capture?`, `filmstripFrames?`, `freezeAfter?`, `timeoutMs?` |
+| `game_launch` | Launch the game window with transient pilot injection, optionally frozen on frame 1 (auto-wraps with `xvfb-run` on headless Linux, or explicit `headless: true`) | `projectPath?`, `scene?`, `resolution?`, `position?`, `startPaused?`, `headless?`, `timeoutMs?` |
+| `game_step` | Unfreeze, run input `actions` (`key`, `mouse_button`, `mouse_move`, `drag`, `scroll`, `joypad_button`, `joypad_axis`, `action`, `text`, `click_control`, `wait`), advance `frames`/`durationMs`, check `until` (including 4.0–4.4 stderr-tail `onNewError`), capture `final`/`filmstrip`/`none` PNG, auto-freeze | `actions?`, `durationMs?`, `frames?`, `timeScale?`, `until?`, `capture?`, `filmstripFrames?`, `freezeAfter?`, `timeoutMs?` |
 | `game_screenshot` | Capture current viewport PNG without advancing simulation ticks | `maxWidth?` |
-| `game_inspect` | Query live `SceneTree` nodes, visible `Control` rects/text/disabled states, and `Performance` monitors | `rootPath?`, `maxDepth?`, `includeControls?`, `includePerformance?` |
+| `game_inspect` | Query live `SceneTree` nodes, visible `Control` rects/text/disabled states, optional 2D/3D spatial bounds/frustum visibility, physics `raycasts`/`overlaps`, and `Performance` monitors | `rootPath?`, `maxDepth?`, `includeControls?`, `includeSpatial?`, `raycasts?`, `overlaps?`, `includePerformance?` |
 | `game_eval` | Evaluate a GDScript expression or statement block against the live `SceneTree` | `code`, `timeoutMs?` |
 | `game_logs` | Read and optionally clear buffered structured `error` / `log` / `stderr` diagnostics | `clear?`, `sinceSeq?`, `kinds?` |
+| `game_replay` | Export recorded session steps + PNG baselines as a JSON TAS fixture, or replay a fixture with `stopped_by`, `no_errors`, `eval`, and `image_diff` assertions | `mode`, `projectPath?`, `name?`, `fixturePath?`, `baselinesDir?`, `maxDiffRatio?`, `includeAssertions?`, `fixture?`, `updateBaselines?` |
 | `game_stop` | Stop the active game session, verify `override.cfg` cleanup, and return final diagnostics | *(none)* |
 
 ## Roadmap

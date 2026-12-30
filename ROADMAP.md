@@ -33,12 +33,12 @@
 
 ---
 
-## `0.4.0` — Playtesting 2.0 (3D, Full Input & Replayable Regression)
+## `0.4.0` — Playtesting 2.0 (3D, Full Input & Replayable Regression) *(Shipped)*
 
-- **Expanded input actions:** Add `drag`, `scroll`, and gamepad (`joypad_button`, `joypad_axis`) actions to `game_step`.
-- **Spatial & 3D inspection:** Screen-projected bounding boxes, camera-frustum visibility, and optional raycast/overlap checks for `Node2D`/`Node3D` in `game_inspect`.
-- **Replayable TAS fixtures:** Record/export `game_step` runs as JSON fixtures and replay them deterministically in CI with state assertions or image-diff thresholds.
-- **Godot 4.0–4.4 & headless CI parity:** Stderr-tail fallback for `until.onNewError` on Godot 4.0–4.4 and automatic `xvfb-run` / headless display handling on Linux CI.
+- **Expanded input actions:** Added `drag` (interpolated with `button_mask` + guaranteed release), `scroll`, and gamepad (`joypad_button`, `joypad_axis`) actions to `game_step`.
+- **Spatial & 3D inspection:** Added `includeSpatial` (screen-projected bounding rects, camera-frustum visibility, and world bounds for `Node2D`/`Node3D`) plus batched 2D/3D physics `raycasts` and `overlaps` to `game_inspect`.
+- **Replayable TAS fixtures:** Added `game_replay` (16 tools total) and `godot-mcp replay <fixture.json>` CLI to export session recordings + PNG baselines and replay them deterministically in CI with `stopped_by`, `no_errors`, `eval`, and pure-Node `image_diff` assertions.
+- **Godot 4.0–4.4 & headless CI parity:** Real-time stderr-tail fallback for `until.onNewError` when `Logger` is unavailable, automatic `xvfb-run` wrapping on headless Linux, and explicit `headless: true` launch support.
 
 ---
 

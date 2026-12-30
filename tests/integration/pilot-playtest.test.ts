@@ -5,6 +5,7 @@ import path from "node:path";
 import { createGodotMcpServer } from "../../src/index.js";
 import { locateGodot, resolveGdscriptAssetPath } from "../../src/godot/locator.js";
 import { OverrideInjector } from "../../src/pilot/override-injector.js";
+import { exportSessionFixtureToDisk, runTasFixture } from "../../src/pilot/replay.js";
 import { GameSessionManager } from "../../src/pilot/session-manager.js";
 import { createTempGodotProject } from "../helpers/fixture-project.js";
 
@@ -747,5 +748,313 @@ describe("Pilot playtest & GameSessionManager (live Godot)", () => {
     const clickEval = await session.eval("return get_tree().current_scene.clicks");
     expect(clickEval.ok).toBe(true);
     expect(clickEval.result).toBe(1);
+  });
+
+  it("supports drag, scroll, joypad_button, joypad_axis, and auto-releases held inputs", async () => {
+    const godot = await locateGodot();
+    const proj = await createTempGodotProject({
+      "main.gd": [
+        "extends Node2D",
+        "var drag_presses := 0",
+        "var drag_motions_masked := 0",
+        "var drag_releases := 0",
+        "var wheel_down := 0",
+        "var wheel_up := 0",
+        "var joy_a_presses := 0",
+        "var joy_a_releases := 0",
+        "var max_axis_x := 0.0",
+        "var last_axis_x := 0.0",
+        "func _input(ev: InputEvent) -> void:",
+        "\tif ev is InputEventMouseButton:",
+        "\t\tvar mb := ev as InputEventMouseButton",
+        "\t\tif mb.button_index == MOUSE_BUTTON_LEFT:",
+        "\t\t\tif mb.pressed: drag_presses += 1",
+        "\t\t\telse: drag_releases += 1",
+        "\t\telif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:",
+        "\t\t\twheel_down += 1",
+        "\t\telif mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:",
+        "\t\t\twheel_up += 1",
+        "\telif ev is InputEventMouseMotion:",
+        "\t\tvar mm := ev as InputEventMouseMotion",
+        "\t\tif (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) != 0:",
+        "\t\t\tdrag_motions_masked += 1",
+        "\telif ev is InputEventJoypadButton:",
+        "\t\tvar jb := ev as InputEventJoypadButton",
+        "\t\tif jb.button_index == JOY_BUTTON_A:",
+        "\t\t\tif jb.pressed: joy_a_presses += 1",
+        "\t\t\telse: joy_a_releases += 1",
+        "\telif ev is InputEventJoypadMotion:",
+        "\t\tvar jm := ev as InputEventJoypadMotion",
+        "\t\tif jm.axis == JOY_AXIS_LEFT_X:",
+        "\t\t\tlast_axis_x = jm.axis_value",
+        "\t\t\tif absf(jm.axis_value) > absf(max_axis_x):",
+        "\t\t\t\tmax_axis_x = jm.axis_value",
+        "",
+      ].join("\n"),
+      "main.tscn": [
+        "[gd_scene load_steps=2 format=3]",
+        '[ext_resource type="Script" path="res://main.gd" id="1"]',
+        '[node name="Main" type="Node2D"]',
+        'script = ExtResource("1")',
+        "",
+      ].join("\n"),
+    });
+    cleanups.push(proj.cleanup);
+
+    const session = new GameSessionManager();
+    cleanups.push(async () => {
+      if (session.isRunning()) await session.stop();
+    });
+
+    const launchRes = await session.launch(godot, {
+      projectPath: proj.dir,
+      scene: "res://main.tscn",
+      startPaused: true,
+      resolution: { width: 320, height: 240 },
+      extraArgs: ["--audio-driver", "Dummy"],
+    });
+    expect(launchRes.ok).toBe(true);
+
+    const stepRes = await session.step({
+      actions: [
+        { type: "drag", from: { x: 20, y: 20 }, to: { x: 180, y: 120 }, steps: 5 },
+        { type: "scroll", position: { x: 100, y: 100 }, direction: "down", steps: 3 },
+        { type: "scroll", position: { x: 100, y: 100 }, direction: "up", steps: 1 },
+        { type: "joypad_button", button: "a", state: "hold" },
+        { type: "joypad_axis", axis: "left_x", value: 0.85, hold: true },
+      ],
+      frames: 8,
+      capture: "none",
+    });
+    expect(stepRes.ok).toBe(true);
+
+    const state = await session.eval(
+      'var s := get_tree().current_scene; return { "dp": s.drag_presses, "dm": s.drag_motions_masked, "dr": s.drag_releases, "wd": s.wheel_down, "wu": s.wheel_up, "ja_p": s.joy_a_presses, "ja_r": s.joy_a_releases, "max_ax": s.max_axis_x, "last_ax": s.last_axis_x }',
+    );
+    expect(state.ok).toBe(true);
+    const vals = state.result as Record<string, number>;
+    expect(vals.dp).toBe(1);
+    expect(vals.dm).toBeGreaterThanOrEqual(5);
+    expect(vals.dr).toBe(1);
+    expect(vals.wd).toBe(3);
+    expect(vals.wu).toBe(1);
+    expect(vals.ja_p).toBe(1);
+    expect(vals.ja_r).toBe(1);
+    expect(vals.max_ax).toBeCloseTo(0.85, 2);
+    expect(vals.last_ax).toBeCloseTo(0, 5);
+  });
+
+  it("inspects 2D/3D spatial bounds, camera frustum visibility, raycasts, and overlaps", async () => {
+    const godot = await locateGodot();
+    const proj = await createTempGodotProject({
+      "main.tscn": [
+        "[gd_scene load_steps=5 format=3]",
+        '[sub_resource type="BoxMesh" id="BoxMesh_1"]',
+        '[sub_resource type="BoxShape3D" id="BoxShape3D_1"]',
+        "size = Vector3(2, 2, 2)",
+        '[sub_resource type="RectangleShape2D" id="Rect2D_1"]',
+        "size = Vector2(40, 40)",
+        "",
+        '[node name="Root" type="Node3D"]',
+        '[node name="Cam" type="Camera3D" parent="."]',
+        "current = true",
+        '[node name="FrontMesh" type="MeshInstance3D" parent="."]',
+        "transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -5)",
+        'mesh = SubResource("BoxMesh_1")',
+        '[node name="BehindMesh" type="MeshInstance3D" parent="."]',
+        "transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 10)",
+        'mesh = SubResource("BoxMesh_1")',
+        '[node name="Wall3D" type="StaticBody3D" parent="."]',
+        "transform = Transform3D(1, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, -5)",
+        '[node name="Col3D" type="CollisionShape3D" parent="Wall3D"]',
+        'shape = SubResource("BoxShape3D_1")',
+        '[node name="Wall2D" type="StaticBody2D" parent="."]',
+        "position = Vector2(100, 100)",
+        '[node name="Col2D" type="CollisionShape2D" parent="Wall2D"]',
+        'shape = SubResource("Rect2D_1")',
+        "",
+      ].join("\n"),
+    });
+    cleanups.push(proj.cleanup);
+
+    const session = new GameSessionManager();
+    cleanups.push(async () => {
+      if (session.isRunning()) await session.stop();
+    });
+
+    const launchRes = await session.launch(godot, {
+      projectPath: proj.dir,
+      scene: "res://main.tscn",
+      startPaused: true,
+      resolution: { width: 320, height: 240 },
+      extraArgs: ["--audio-driver", "Dummy"],
+    });
+    expect(launchRes.ok).toBe(true);
+    // Advance 2 physics frames so newly added physics shapes register in space_state.
+    await session.step({ frames: 2, capture: "none" });
+
+    const inspectRes = (await session.inspect({
+      includeSpatial: true,
+      raycasts: [
+        { dimension: "3d", from: { x: 0, y: 0, z: 0 }, to: { x: 0, y: 0, z: -10 } },
+        { dimension: "3d", from: { x: 10, y: 0, z: 0 }, to: { x: 10, y: 0, z: -10 } },
+        { dimension: "2d", from: { x: 0, y: 100 }, to: { x: 200, y: 100 } },
+      ],
+      overlaps: [
+        { dimension: "3d", position: { x: 0, y: 0, z: -5 }, radius: 1.5 },
+        { dimension: "2d", position: { x: 100, y: 100 } },
+      ],
+    })) as {
+      spatial: Array<{ name: string; dimension: string; inCameraFrustum: boolean; screenRect?: { w: number; h: number } }>;
+      raycastResults: Array<{ hit: boolean; collider?: { name: string } }>;
+      overlapResults: Array<{ count: number; hits: Array<{ collider: { name: string } }> }>;
+    };
+
+    const front = inspectRes.spatial.find((n) => n.name === "FrontMesh");
+    const behind = inspectRes.spatial.find((n) => n.name === "BehindMesh");
+    const wall2d = inspectRes.spatial.find((n) => n.name === "Wall2D");
+    expect(front?.dimension).toBe("3d");
+    expect(front?.inCameraFrustum).toBe(true);
+    expect(front?.screenRect?.w).toBeGreaterThan(0);
+    expect(behind?.inCameraFrustum).toBe(false);
+    expect(wall2d?.dimension).toBe("2d");
+
+    expect(inspectRes.raycastResults[0]).toMatchObject({ hit: true, collider: { name: "Wall3D" } });
+    expect(inspectRes.raycastResults[1]).toMatchObject({ hit: false });
+    expect(inspectRes.raycastResults[2]).toMatchObject({ hit: true, collider: { name: "Wall2D" } });
+    expect(inspectRes.overlapResults[0].count).toBe(1);
+    expect(inspectRes.overlapResults[0].hits[0].collider.name).toBe("Wall3D");
+    expect(inspectRes.overlapResults[1].count).toBe(1);
+    expect(inspectRes.overlapResults[1].hits[0].collider.name).toBe("Wall2D");
+  });
+
+  it("stops early on until.onNewError via stderr-tail fallback when Logger is disabled (Godot 4.0-4.4 parity)", async () => {
+    const godot = await locateGodot();
+    const proj = await createTempGodotProject({
+      "err.gd": [
+        "extends Node",
+        "var tick := 0",
+        "func _physics_process(_delta: float) -> void:",
+        "\ttick += 1",
+        "\tif tick == 2:",
+        '\t\tpush_error("STDERR_FALLBACK_BOOM")',
+        "",
+      ].join("\n"),
+      "main.tscn": [
+        "[gd_scene load_steps=2 format=3]",
+        '[ext_resource type="Script" path="res://err.gd" id="1"]',
+        '[node name="Main" type="Node"]',
+        'script = ExtResource("1")',
+        "",
+      ].join("\n"),
+    });
+    cleanups.push(proj.cleanup);
+
+    const session = new GameSessionManager();
+    cleanups.push(async () => {
+      if (session.isRunning()) await session.stop();
+    });
+
+    const launchRes = await session.launch(godot, {
+      projectPath: proj.dir,
+      scene: "res://main.tscn",
+      startPaused: true,
+      disableLogger: true,
+      resolution: { width: 320, height: 240 },
+      extraArgs: ["--audio-driver", "Dummy"],
+    });
+    expect(launchRes.ok).toBe(true);
+
+    const stepRes = await session.step({
+      frames: 60,
+      until: { onNewError: true, timeoutMs: 4000 },
+      capture: "none",
+    });
+    expect(stepRes.ok).toBe(true);
+    expect(stepRes.stoppedBy).toBe("until_error");
+    expect(stepRes.framesAdvanced).toBeLessThan(60);
+    expect(stepRes.diagnostics.some((d) => d.message.includes("STDERR_FALLBACK_BOOM"))).toBe(true);
+  });
+
+  it("exports recorded TAS fixtures with PNG baselines and replays passing/failing assertions", async () => {
+    const godot = await locateGodot();
+    const proj = await createTempGodotProject({
+      "counter.gd": [
+        "extends Control",
+        "var count := 0",
+        "func _physics_process(_delta: float) -> void:",
+        "\tcount += 1",
+        "",
+      ].join("\n"),
+      "main.tscn": [
+        "[gd_scene load_steps=2 format=3]",
+        '[ext_resource type="Script" path="res://counter.gd" id="1"]',
+        '[node name="Main" type="Control"]',
+        "offset_right = 320.0",
+        "offset_bottom = 240.0",
+        'script = ExtResource("1")',
+        '[node name="Box" type="ColorRect" parent="."]',
+        "offset_left = 40.0",
+        "offset_top = 40.0",
+        "offset_right = 140.0",
+        "offset_bottom = 140.0",
+        "color = Color(0.2, 0.7, 0.9, 1)",
+        "",
+      ].join("\n"),
+    });
+    cleanups.push(proj.cleanup);
+
+    const session = new GameSessionManager();
+    cleanups.push(async () => {
+      if (session.isRunning()) await session.stop();
+    });
+
+    const launchRes = await session.launch(godot, {
+      projectPath: proj.dir,
+      scene: "res://main.tscn",
+      startPaused: true,
+      resolution: { width: 320, height: 240 },
+      extraArgs: ["--audio-driver", "Dummy"],
+    });
+    expect(launchRes.ok).toBe(true);
+    await session.step({ frames: 3, capture: "final" });
+    await session.stop();
+
+    const exported = await exportSessionFixtureToDisk(session, proj.dir, {
+      name: "counter_regression",
+      fixturePath: "fixtures/counter.json",
+      maxDiffRatio: 0.02,
+    });
+    expect(exported.fixturePath).toBe("fixtures/counter.json");
+    expect(exported.savedBaselines).toHaveLength(1);
+
+    const passReplay = await runTasFixture(godot, proj.dir, { fixturePath: "fixtures/counter.json" });
+    expect(passReplay.ok).toBe(true);
+    expect(passReplay.failedAssertions).toBe(0);
+
+    // Inline fixture with failing eval assertion fails cleanly.
+    const failEval = await runTasFixture(godot, proj.dir, {
+      fixture: {
+        schemaVersion: 1,
+        launch: { scene: "res://main.tscn", resolution: { width: 320, height: 240 }, startPaused: true },
+        steps: [
+          {
+            step: { frames: 2, capture: "none" },
+            assertions: [{ type: "eval", expression: "get_tree().current_scene.count", equals: 999 }],
+          },
+        ],
+      },
+    });
+    expect(failEval.ok).toBe(false);
+    expect(failEval.failedAssertions).toBe(1);
+
+    // Changing the rendered scene color triggers image_diff failure against the saved baseline.
+    const mainTscnPath = path.join(proj.dir, "main.tscn");
+    const origTscn = await fsp.readFile(mainTscnPath, "utf8");
+    await fsp.writeFile(mainTscnPath, origTscn.replace("Color(0.2, 0.7, 0.9, 1)", "Color(1, 0, 0, 1)"), "utf8");
+    const failDiff = await runTasFixture(godot, proj.dir, { fixturePath: "fixtures/counter.json" });
+    expect(failDiff.ok).toBe(false);
+    expect(failDiff.steps[0].assertions.some((a) => a.type === "image_diff" && !a.ok && (a.diffRatio ?? 0) > 0.02)).toBe(true);
+    await fsp.writeFile(mainTscnPath, origTscn, "utf8");
   });
 });

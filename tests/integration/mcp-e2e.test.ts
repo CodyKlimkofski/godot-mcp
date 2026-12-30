@@ -23,6 +23,7 @@ const EXPECTED_TOOLS = [
   "game_inspect",
   "game_eval",
   "game_logs",
+  "game_replay",
   "game_stop",
 ];
 
@@ -79,7 +80,7 @@ async function connectE2eClient(
 }
 
 describe("MCP Server Stdio E2E", () => {
-  it("lists exact 15 tools, handles errors cleanly, and runs author -> validate -> launch -> step -> logs -> stop", async () => {
+  it("lists exact 16 tools, handles errors cleanly, and runs author -> validate -> launch -> step -> logs -> stop", async () => {
     const proj = await createTempGodotProject({
       "ui.gd": [
         "extends Control",
@@ -97,7 +98,7 @@ describe("MCP Server Stdio E2E", () => {
     const listed = await client.listTools();
     const toolNames = listed.tools.map((t) => t.name).sort();
     expect(toolNames).toEqual([...EXPECTED_TOOLS].sort());
-    expect(listed.tools).toHaveLength(15);
+    expect(listed.tools).toHaveLength(16);
     for (const tool of listed.tools) {
       expect(tool.description?.length).toBeGreaterThan(40);
       expect(tool.annotations).toMatchObject({
@@ -318,6 +319,67 @@ describe("MCP Server Stdio E2E", () => {
     );
     expect(stopRes.ok).toBe(true);
     await expect(fs.access(path.join(proj.dir, "override.cfg"))).rejects.toThrow();
+
+    // Export the recorded session as a TAS fixture and replay it via MCP game_replay and CLI `replay`.
+    const exportRes = parseJsonText(
+      await client.callTool({
+        name: "game_replay",
+        arguments: {
+          mode: "export",
+          name: "e2e_play_button",
+          fixturePath: "fixtures/play.json",
+          maxDiffRatio: 0.05,
+        },
+      }),
+    );
+    expect(exportRes.ok).toBe(true);
+    expect(exportRes.fixturePath).toBe("fixtures/play.json");
+    expect((exportRes.savedBaselines as string[]).length).toBeGreaterThanOrEqual(1);
+
+    const replayRes = parseJsonText(
+      await client.callTool({
+        name: "game_replay",
+        arguments: {
+          mode: "run",
+          fixturePath: "fixtures/play.json",
+        },
+      }),
+    );
+    expect(replayRes.ok).toBe(true);
+    expect(replayRes.passedSteps).toBe(replayRes.totalSteps);
+
+    const execFileAsync = promisify(execFile);
+    const { stdout: cliReplayOut } = await execFileAsync(process.execPath, [
+      CLI_PATH,
+      "replay",
+      path.join(proj.dir, "fixtures/play.json"),
+      "--project",
+      proj.dir,
+      "--json",
+    ]);
+    const cliReplay = JSON.parse(cliReplayOut) as { ok: boolean; failedAssertions: number };
+    expect(cliReplay.ok).toBe(true);
+    expect(cliReplay.failedAssertions).toBe(0);
+
+    // Failing fixture assertion exits CLI with code 1.
+    const badFixturePath = path.join(proj.dir, "fixtures/bad.json");
+    await fs.writeFile(
+      badFixturePath,
+      JSON.stringify({
+        schemaVersion: 1,
+        launch: { scene: "res://main.tscn", resolution: { width: 320, height: 240 }, startPaused: true },
+        steps: [
+          {
+            step: { frames: 2, capture: "none" },
+            assertions: [{ type: "eval", expression: "1 + 1", equals: 99 }],
+          },
+        ],
+      }),
+      "utf8",
+    );
+    await expect(
+      execFileAsync(process.execPath, [CLI_PATH, "replay", badFixturePath, "--project", proj.dir, "--json"]),
+    ).rejects.toMatchObject({ code: 1 });
   }, 60_000);
 
   it("disposes active game session and exits promptly on stdin EOF without game_stop", async () => {

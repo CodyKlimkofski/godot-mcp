@@ -1,6 +1,8 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
+import { exportSessionFixtureToDisk, runTasFixture } from "../pilot/replay.js";
+import type { TasFixture } from "../types.js";
 import {
   diagnosticItemOutputSchema,
   jsonResult,
@@ -48,6 +50,51 @@ const pilotActionSchema = z
       .strict(),
     z
       .object({
+        type: z.literal("drag").describe("Press mouse button at from, interpolate motion with button_mask across steps frames, and release at to (always releases even if until fires early)."),
+        from: pointSchema.describe("Starting viewport pixel position."),
+        to: pointSchema.describe("Ending viewport pixel position."),
+        button: z.enum(["left", "right", "middle"]).optional().describe("Mouse button to drag with. Defaults to 'left'."),
+        steps: z.number().int().min(1).max(60).optional().describe("Number of interpolated motion frames between from and to. Defaults to 6."),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("scroll").describe("Move the pointer to position and emit mouse wheel scroll events."),
+        position: pointSchema.describe("Viewport pixel position where scrolling occurs."),
+        direction: z.enum(["up", "down", "left", "right"]).describe("Wheel scroll direction."),
+        steps: z.number().int().min(1).max(50).optional().describe("Number of wheel ticks to emit. Defaults to 1."),
+        factor: z.number().positive().optional().describe("Scroll factor multiplier per tick. Defaults to 1.0."),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("joypad_button").describe("Synthesize a gamepad InputEventJoypadButton event."),
+        button: z
+          .union([z.number().int().min(0), z.string().min(1)])
+          .describe("Godot JoyButton index or name (for example 'a', 'b', 'x', 'y', 'start', 'dpad_up', 'left_shoulder')."),
+        device: z.number().int().min(0).optional().describe("Joypad device index. Defaults to 0."),
+        state: z
+          .enum(["tap", "press", "release", "hold"])
+          .optional()
+          .describe("'tap' (default) holds 1 physics tick then releases; 'hold' stays pressed for the entire step; 'press'/'release' persist across steps."),
+      })
+      .strict(),
+    z
+      .object({
+        type: z.literal("joypad_axis").describe("Synthesize a gamepad InputEventJoypadMotion analog axis event."),
+        axis: z
+          .union([z.number().int().min(0), z.string().min(1)])
+          .describe("Godot JoyAxis index or name (for example 'left_x', 'left_y', 'right_x', 'right_y', 'trigger_left', 'trigger_right')."),
+        value: z.number().min(-1).max(1).describe("Axis value between -1.0 and 1.0."),
+        device: z.number().int().min(0).optional().describe("Joypad device index. Defaults to 0."),
+        hold: z
+          .boolean()
+          .optional()
+          .describe("When true, resets the axis back to 0.0 when the step completes."),
+      })
+      .strict(),
+    z
+      .object({
         type: z.literal("action").describe("Trigger a Godot InputMap action by name."),
         name: z.string().min(1).describe("InputMap action name defined in project.godot (for example 'move_right' or 'jump')."),
         state: z
@@ -88,7 +135,7 @@ const untilSchema = z
     onNewError: z
       .boolean()
       .optional()
-      .describe("When true, stops stepping early with stoppedBy='until_error' on the first new runtime error captured by Godot's Logger (Godot >= 4.5)."),
+      .describe("When true, stops stepping early with stoppedBy='until_error' on the first new runtime error (uses Godot Logger on >= 4.5 and real-time stderr tailing on 4.0-4.4)."),
     uiNodeVisible: z
       .string()
       .min(1)
@@ -109,6 +156,10 @@ const gameLaunchOutputSchema = z.object({
   pid: z.number().int().optional().describe("OS process ID of the launched Godot instance."),
   godotVersion: z.string().optional().describe("Running Godot version reported by the game."),
   paused: z.boolean().describe("True when simulation ticks are currently frozen via non-clobbering autopause."),
+  displayMode: z
+    .enum(["native", "xvfb", "headless"])
+    .optional()
+    .describe("Display mode used to launch Godot: 'native', auto-wrapped 'xvfb' (headless Linux CI), or explicit 'headless'."),
   scene: z.string().optional().describe("Active res:// scene path loaded at boot."),
   diagnostics: z.array(diagnosticItemOutputSchema).describe("Startup errors, parse failures, or log entries captured during launch."),
 });
@@ -130,6 +181,37 @@ const gameScreenshotOutputSchema = z.object({
   width: z.number().int().describe("Captured PNG viewport width in pixels."),
   height: z.number().int().describe("Captured PNG viewport height in pixels."),
 });
+
+const spatialPointSchema = z
+  .union([
+    z.object({ x: z.number(), y: z.number(), z: z.number() }).strict(),
+    z.object({ x: z.number(), y: z.number() }).strict(),
+  ])
+  .describe("2D ({ x, y }) or 3D ({ x, y, z }) coordinate.");
+
+const raycastQuerySchema = z
+  .object({
+    dimension: z.enum(["2d", "3d"]).describe("Physics space dimension ('2d' or '3d')."),
+    from: spatialPointSchema.describe("Ray origin point in world coordinates."),
+    to: spatialPointSchema.describe("Ray target endpoint in world coordinates."),
+    collisionMask: z.number().int().min(0).optional().describe("Optional physics collision mask bitfield."),
+    collideWithAreas: z.boolean().optional().describe("Whether to intersect Area2D/3D nodes."),
+    collideWithBodies: z.boolean().optional().describe("Whether to intersect PhysicsBody2D/3D nodes."),
+    excludePaths: z.array(z.string().min(1)).optional().describe("NodePaths of CollisionObjects to exclude from the raycast."),
+  })
+  .strict();
+
+const overlapQuerySchema = z
+  .object({
+    dimension: z.enum(["2d", "3d"]).describe("Physics space dimension ('2d' or '3d')."),
+    position: spatialPointSchema.describe("Query center position in world coordinates."),
+    radius: z.number().min(0).optional().describe("Query radius; omit or 0 for a point query, > 0 for CircleShape2D/SphereShape3D overlap."),
+    collisionMask: z.number().int().min(0).optional().describe("Optional physics collision mask bitfield."),
+    collideWithAreas: z.boolean().optional().describe("Whether to include Area2D/3D overlaps."),
+    collideWithBodies: z.boolean().optional().describe("Whether to include PhysicsBody2D/3D overlaps."),
+    maxResults: z.number().int().min(1).max(64).optional().describe("Maximum overlapping shapes to return (defaults to 16)."),
+  })
+  .strict();
 
 const gameInspectOutputSchema = z.object({
   scene: z.string().optional().describe("File path of the active current_scene."),
@@ -167,6 +249,18 @@ const gameInspectOutputSchema = z.object({
     )
     .optional()
     .describe("Visible UI Control metadata when includeControls is true."),
+  spatial: z
+    .array(z.record(z.string(), z.unknown()))
+    .optional()
+    .describe("Screen-projected bounds, camera-frustum visibility, and world positions for Node2D/Node3D nodes when includeSpatial is true."),
+  raycastResults: z
+    .array(z.record(z.string(), z.unknown()))
+    .optional()
+    .describe("Results of physics raycast queries matching the input raycasts order."),
+  overlapResults: z
+    .array(z.record(z.string(), z.unknown()))
+    .optional()
+    .describe("Results of physics overlap queries matching the input overlaps order."),
   performance: z
     .object({
       fps: z.number().describe("Frames per second."),
@@ -190,6 +284,20 @@ const gameEvalOutputSchema = z.object({
 const gameLogsOutputSchema = z.object({
   entries: z.array(diagnosticItemOutputSchema).describe("Buffered structured log and error entries matching the filter."),
   dropped: z.number().int().describe("Count of older ring-buffer entries dropped if buffer capacity was exceeded."),
+});
+
+const gameReplayOutputSchema = z.object({
+  ok: z.boolean().describe("True when export succeeded or all replayed steps and assertions passed."),
+  mode: z.enum(["export", "run"]).describe("Operation mode performed ('export' or 'run')."),
+  name: z.string().optional().describe("Fixture name when provided in the TAS fixture JSON."),
+  fixturePath: z.string().optional().describe("Project-relative path of the saved or executed TAS fixture JSON."),
+  savedBaselines: z.array(z.string()).optional().describe("Project-relative PNG baseline paths written during export."),
+  fixture: z.record(z.string(), z.unknown()).optional().describe("Exported TAS fixture JSON object when mode is 'export'."),
+  totalSteps: z.number().int().optional().describe("Total steps executed when mode is 'run'."),
+  passedSteps: z.number().int().optional().describe("Count of steps where all assertions passed when mode is 'run'."),
+  failedAssertions: z.number().int().optional().describe("Count of failed assertions when mode is 'run'."),
+  steps: z.array(z.record(z.string(), z.unknown())).optional().describe("Per-step replay outcomes and assertion details."),
+  diagnostics: z.array(diagnosticItemOutputSchema).optional().describe("Collected diagnostics during replay."),
 });
 
 const gameStopOutputSchema = z.object({
@@ -233,6 +341,10 @@ export function registerPilotTools(server: McpServer, ctx: ToolContext): void {
             .boolean()
             .optional()
             .describe("When true, freezes current_scene processing and PhysicsServer2D/3D on frame 1 without setting get_tree().paused. Defaults to false."),
+          headless: z
+            .boolean()
+            .optional()
+            .describe("When true, launches with --headless (no GPU/display required; use capture='none' on game_step). On headless Linux without DISPLAY, omitting this auto-wraps with xvfb-run when installed."),
           timeoutMs: z
             .number()
             .int()
@@ -263,6 +375,7 @@ export function registerPilotTools(server: McpServer, ctx: ToolContext): void {
             resolution: args.resolution,
             position: args.position,
             startPaused: args.startPaused,
+            headless: args.headless,
             timeoutMs: args.timeoutMs,
           }),
         );
@@ -407,6 +520,20 @@ export function registerPilotTools(server: McpServer, ctx: ToolContext): void {
             .boolean()
             .optional()
             .describe("When true (default), includes screen-space rects, centers, text, and disabled state for all visible Control nodes."),
+          includeSpatial: z
+            .boolean()
+            .optional()
+            .describe("When true, includes screen-projected bounding rects, camera-frustum visibility, and world bounds for Node2D/Node3D nodes. Defaults to false."),
+          raycasts: z
+            .array(raycastQuerySchema)
+            .max(16)
+            .optional()
+            .describe("Optional batch of up to 16 2D/3D physics raycast queries evaluated against the live space state."),
+          overlaps: z
+            .array(overlapQuerySchema)
+            .max(16)
+            .optional()
+            .describe("Optional batch of up to 16 2D/3D physics point or radius overlap queries."),
           includePerformance: z
             .boolean()
             .optional()
@@ -491,6 +618,98 @@ export function registerPilotTools(server: McpServer, ctx: ToolContext): void {
       },
     },
     (args) => runTool(() => jsonResult(ctx.session.getLogs(args))),
+  );
+
+  server.registerTool(
+    "game_replay",
+    {
+      title: "Export or Replay Deterministic TAS Fixtures",
+      description:
+        "Export the current/most recent game session's recorded launch and game_step sequence as a replayable JSON TAS fixture (optionally saving PNG baselines), OR deterministically replay a fixture JSON in a fresh Godot session and evaluate stopped_by, no_errors, eval, and image_diff assertions. Use mode='export' after an interactive playtest to turn it into a CI regression test, and mode='run' (or `godot-mcp replay <fixture.json>`) to verify it.",
+      inputSchema: z
+        .object({
+          mode: z
+            .enum(["export", "run"])
+            .describe("'export' saves/returns the recorded fixture from the session; 'run' executes a fixture in a fresh Godot instance."),
+          projectPath: projectPathParamSchema,
+          name: z
+            .string()
+            .min(1)
+            .optional()
+            .describe("Optional human-readable fixture name when mode='export'."),
+          fixturePath: z
+            .string()
+            .min(1)
+            .optional()
+            .describe("Project-relative path to write (mode='export') or read (mode='run') the fixture JSON file (must stay inside projectPath)."),
+          baselinesDir: z
+            .string()
+            .min(1)
+            .optional()
+            .describe("Project-relative directory where exported PNG baseline screenshots are saved when mode='export'."),
+          maxDiffRatio: z
+            .number()
+            .min(0)
+            .max(1)
+            .optional()
+            .describe("Default image_diff maxDiffRatio threshold (0.0–1.0, default 0.01) embedded in exported assertions."),
+          includeAssertions: z
+            .boolean()
+            .optional()
+            .describe("When true (default), generates stopped_by, no_errors, and image_diff assertions on exported steps."),
+          fixture: z
+            .record(z.string(), z.unknown())
+            .optional()
+            .describe("Inline TAS fixture JSON object when mode='run' without fixturePath."),
+          updateBaselines: z
+            .boolean()
+            .optional()
+            .describe("When true in mode='run', overwrites referenced image_diff baseline PNGs with the freshly captured frames."),
+        })
+        .strict(),
+      outputSchema: gameReplayOutputSchema,
+      annotations: {
+        title: "Export or Replay Deterministic TAS Fixtures",
+        readOnlyHint: false,
+        destructiveHint: true,
+        idempotentHint: false,
+        openWorldHint: false,
+      },
+    },
+    (args) =>
+      runTool(async () => {
+        const projectPath = await ctx.resolveProject(args.projectPath);
+        if (args.mode === "export") {
+          const exported = await exportSessionFixtureToDisk(ctx.session, projectPath, {
+            name: args.name,
+            fixturePath: args.fixturePath,
+            baselinesDir: args.baselinesDir,
+            maxDiffRatio: args.maxDiffRatio,
+            includeAssertions: args.includeAssertions,
+          });
+          return jsonResult({
+            mode: "export",
+            ok: true,
+            ...(exported.fixturePath ? { fixturePath: exported.fixturePath } : {}),
+            savedBaselines: exported.savedBaselines,
+            fixture: exported.fixture as unknown as Record<string, unknown>,
+          });
+        }
+        const godot = await ctx.getGodot();
+        const replay = await runTasFixture(
+          godot,
+          projectPath,
+          {
+            fixturePath: args.fixturePath,
+            fixture: args.fixture as TasFixture | undefined,
+          },
+          { updateBaselines: args.updateBaselines },
+        );
+        return jsonResult({
+          mode: "run",
+          ...replay,
+        });
+      }),
   );
 
   server.registerTool(

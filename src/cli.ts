@@ -1,30 +1,37 @@
 #!/usr/bin/env node
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { locateGodot } from "./godot/locator.js";
+import { findXvfbRun, locateGodot } from "./godot/locator.js";
 import { getProjectInfo, resolveProjectPath } from "./godot/project.js";
 import { createGodotMcpServer, SERVER_VERSION } from "./index.js";
+import { runTasFixture } from "./pilot/replay.js";
 
 interface CliArgs {
-  command?: "doctor";
+  command?: "doctor" | "replay";
+  fixturePath?: string;
   projectPath?: string;
   godotPath?: string;
+  updateBaselines: boolean;
   json: boolean;
   help: boolean;
   version: boolean;
 }
 
 function parseArgs(argv: string[]): CliArgs {
-  const out: CliArgs = { json: false, help: false, version: false };
+  const out: CliArgs = { updateBaselines: false, json: false, help: false, version: false };
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
     if (i === 0 && arg === "doctor") {
       out.command = "doctor";
+    } else if (i === 0 && arg === "replay") {
+      out.command = "replay";
     } else if (arg === "-h" || arg === "--help") {
       out.help = true;
     } else if (arg === "-v" || arg === "--version") {
       out.version = true;
     } else if (arg === "--json") {
       out.json = true;
+    } else if (arg === "--update-baselines") {
+      out.updateBaselines = true;
     } else if (arg === "--project" || arg.startsWith("--project=")) {
       const val = arg === "--project" ? argv[++i] : arg.slice("--project=".length);
       if (!val) throw new Error("Missing value for --project");
@@ -33,6 +40,8 @@ function parseArgs(argv: string[]): CliArgs {
       const val = arg === "--godot-path" ? argv[++i] : arg.slice("--godot-path=".length);
       if (!val) throw new Error("Missing value for --godot-path");
       out.godotPath = val;
+    } else if (out.command === "replay" && !arg.startsWith("-") && !out.fixturePath) {
+      out.fixturePath = arg;
     } else {
       throw new Error(`Unknown option: ${arg}`);
     }
@@ -43,17 +52,19 @@ function parseArgs(argv: string[]): CliArgs {
 function printHelp(): void {
   process.stdout.write(
     [
-      "Usage: godot-mcp [doctor] [options]",
+      "Usage: godot-mcp [doctor | replay <fixture.json>] [options]",
       "",
       "Commands:",
-      "  doctor               Check Node.js, Godot 4.x discovery, display, and project health",
+      "  doctor                     Check Node.js, Godot 4.x discovery, display, and project health",
+      "  replay <fixture.json>      Replay a recorded TAS JSON fixture and verify assertions",
       "",
       "Options:",
-      "  --project <path>     Default Godot project directory",
-      "  --godot-path <path>  Explicit path to Godot 4.x binary",
-      "  --json               Output machine-readable JSON (with doctor)",
-      "  -v, --version        Print version and exit",
-      "  -h, --help           Show this help message and exit",
+      "  --project <path>           Default Godot project directory",
+      "  --godot-path <path>        Explicit path to Godot 4.x binary",
+      "  --update-baselines         Overwrite image_diff baseline PNGs during replay",
+      "  --json                     Output machine-readable JSON (with doctor / replay)",
+      "  -v, --version              Print version and exit",
+      "  -h, --help                 Show this help message and exit",
       "",
     ].join("\n"),
   );
@@ -84,6 +95,7 @@ async function runDoctor(cli: CliArgs): Promise<number> {
 
   const isLinux = process.platform === "linux";
   const hasDisplay = !isLinux || Boolean(process.env.DISPLAY || process.env.WAYLAND_DISPLAY);
+  const xvfbAvailable = isLinux ? findXvfbRun() !== null : false;
 
   let projectReport:
     | { found: true; projectPath: string; name?: string; mainScene?: string | null; renderer?: string }
@@ -116,7 +128,7 @@ async function runDoctor(cli: CliArgs): Promise<number> {
     version: SERVER_VERSION,
     node: { version: process.versions.node, ok: nodeOk },
     godot: godotReport,
-    display: { platform: process.platform, hasDisplay },
+    display: { platform: process.platform, hasDisplay, ...(isLinux ? { xvfbAvailable } : {}) },
     project: projectReport,
   };
 
@@ -131,7 +143,9 @@ async function runDoctor(cli: CliArgs): Promise<number> {
         : `✗ Godot: ${godotReport.error}`,
       hasDisplay
         ? `✓ Display: ${process.platform} desktop available (live playtesting ready)`
-        : `! Display: no DISPLAY/WAYLAND_DISPLAY on Linux (headless tools work; wrap with xvfb-run for game_launch)`,
+        : xvfbAvailable
+          ? `✓ Display: headless Linux with xvfb-run available (game_launch auto-wraps with xvfb-run)`
+          : `! Display: no DISPLAY/WAYLAND_DISPLAY or xvfb-run on Linux (install xvfb or pass headless: true with capture: "none")`,
       projectReport.found
         ? `✓ Project: ${projectReport.projectPath}${projectReport.renderer ? ` (renderer=${projectReport.renderer}, main=${projectReport.mainScene ?? "unset"})` : ""}`
         : cli.projectPath
@@ -142,6 +156,36 @@ async function runDoctor(cli: CliArgs): Promise<number> {
   }
 
   return ok ? 0 : 1;
+}
+
+async function runReplay(cli: CliArgs): Promise<number> {
+  if (!cli.fixturePath) {
+    throw new Error("Usage: godot-mcp replay <fixture.json> [--project <path>] [--update-baselines] [--json]");
+  }
+  const [godot, projectPath] = await Promise.all([
+    locateGodot(cli.godotPath),
+    resolveProjectPath(cli.projectPath),
+  ]);
+  const result = await runTasFixture(
+    godot,
+    projectPath,
+    { fixturePath: cli.fixturePath },
+    { updateBaselines: cli.updateBaselines, allowOutsideFixturePath: true },
+  );
+  if (cli.json) {
+    process.stdout.write(`${JSON.stringify(result, null, 2)}\n`);
+  } else {
+    const header = `${result.ok ? "✓" : "✗"} TAS replay ${result.name ?? result.fixturePath ?? "fixture"}: ${result.passedSteps}/${result.totalSteps} steps passed, ${result.failedAssertions} failed assertion(s)`;
+    const lines = [header];
+    for (const s of result.steps) {
+      lines.push(`  ${s.ok ? "✓" : "✗"} step ${s.index + 1}${s.name ? ` (${s.name})` : ""}: stoppedBy=${s.stoppedBy}, frames=${s.framesAdvanced}`);
+      for (const a of s.assertions) {
+        if (!a.ok) lines.push(`      ✗ [${a.type}] ${a.message}`);
+      }
+    }
+    process.stdout.write(`${lines.join("\n")}\n`);
+  }
+  return result.ok ? 0 : 1;
 }
 
 async function main(): Promise<void> {
@@ -156,6 +200,10 @@ async function main(): Promise<void> {
   }
   if (cli.command === "doctor") {
     const code = await runDoctor(cli);
+    process.exit(code);
+  }
+  if (cli.command === "replay") {
+    const code = await runReplay(cli);
     process.exit(code);
   }
 

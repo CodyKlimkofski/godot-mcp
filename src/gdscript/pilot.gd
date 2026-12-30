@@ -58,6 +58,8 @@ func _restore_override_cfg() -> void:
 
 
 func _setup_logger() -> void:
+	if OS.get_environment("GODOT_MCP_DISABLE_LOGGER") == "1":
+		return
 	# Dynamic GDScript compilation keeps Godot 4.0-4.4 parse-clean where Logger does not exist.
 	if not ClassDB.class_exists("Logger"):
 		return
@@ -183,6 +185,7 @@ func _ready() -> void:
 		"pid": OS.get_process_id(),
 		"scene": scene_path,
 		"paused": _is_frozen,
+		"hasLogger": _logger != null,
 	})
 
 
@@ -275,8 +278,17 @@ func _poll_socket() -> void:
 		if line.is_empty():
 			continue
 		var parsed: Variant = JSON.parse_string(line)
-		if typeof(parsed) == TYPE_DICTIONARY and parsed.get("type", "") == "req":
-			_cmd_queue.append(parsed)
+		if typeof(parsed) == TYPE_DICTIONARY:
+			var d: Dictionary = parsed
+			var mtype := str(d.get("type", ""))
+			if mtype == "req":
+				_cmd_queue.append(d)
+			elif mtype == "event" and str(d.get("event", "")) == "stderr_error":
+				var ev_payload: Variant = d.get("payload", {})
+				var cnt := 1
+				if typeof(ev_payload) == TYPE_DICTIONARY:
+					cnt = maxi(1, int((ev_payload as Dictionary).get("count", 1)))
+				_error_seq += cnt
 
 
 func _drain_cmd_queue() -> void:
@@ -318,7 +330,10 @@ func _dispatch_request(msg: Dictionary) -> void:
 				_send_res(id, false, null, str(step_out.get("error", "step failed")))
 		"screenshot":
 			var shot_out := await _cmd_screenshot(payload)
-			_send_res(id, true, shot_out)
+			if shot_out.has("error"):
+				_send_res(id, false, null, str(shot_out["error"]))
+			else:
+				_send_res(id, true, shot_out)
 		"inspect":
 			_send_res(id, true, _cmd_inspect(payload))
 		"eval":
@@ -426,7 +441,12 @@ func _find_canvas_item(target: String) -> CanvasItem:
 
 
 func _input(event: InputEvent) -> void:
-	if _dispatching_event != null and event == _dispatching_event:
+	if _dispatching_event == null:
+		return
+	if event == _dispatching_event:
+		_event_reached_viewport = true
+	elif _dispatching_event is InputEventMouse and event.get_class() == _dispatching_event.get_class():
+		# Godot clones/transforms InputEventMouse instances inside parse_input_event(); match synchronously by class.
 		_event_reached_viewport = true
 
 
@@ -442,21 +462,162 @@ func _dispatch_input(ev: InputEvent) -> void:
 		get_tree().root.push_input(ev)
 
 
-func _emit_mouse_motion(pos: Vector2) -> void:
+func _mouse_button_to_mask(btn_idx: int) -> int:
+	match btn_idx:
+		MOUSE_BUTTON_LEFT:
+			return MOUSE_BUTTON_MASK_LEFT
+		MOUSE_BUTTON_RIGHT:
+			return MOUSE_BUTTON_MASK_RIGHT
+		MOUSE_BUTTON_MIDDLE:
+			return MOUSE_BUTTON_MASK_MIDDLE
+		_:
+			return 0
+
+
+func _emit_mouse_motion(pos: Vector2, button_mask: int = 0) -> void:
 	var ev := InputEventMouseMotion.new()
 	ev.position = pos
 	ev.global_position = pos
 	ev.relative = pos - _last_mouse_pos
+	if button_mask != 0:
+		ev.button_mask = button_mask as MouseButtonMask
 	_last_mouse_pos = pos
 	_dispatch_input(ev)
 
 
 func _emit_mouse_button(btn_idx: int, pos: Vector2, pressed: bool) -> void:
 	var ev := InputEventMouseButton.new()
-	ev.button_index = btn_idx
+	ev.button_index = btn_idx as MouseButton
 	ev.pressed = pressed
 	ev.position = pos
 	ev.global_position = pos
+	_dispatch_input(ev)
+
+
+func _emit_mouse_wheel(direction: String, pos: Vector2, steps: int, factor: float) -> String:
+	var btn_idx := MOUSE_BUTTON_NONE
+	match direction.to_lower():
+		"up":
+			btn_idx = MOUSE_BUTTON_WHEEL_UP
+		"down":
+			btn_idx = MOUSE_BUTTON_WHEEL_DOWN
+		"left":
+			btn_idx = MOUSE_BUTTON_WHEEL_LEFT
+		"right":
+			btn_idx = MOUSE_BUTTON_WHEEL_RIGHT
+		_:
+			return "Unknown scroll direction: " + direction
+	_emit_mouse_motion(pos)
+	var count := clampi(steps, 1, 50)
+	var eff_factor := factor if factor > 0.0 else 1.0
+	for _i in range(count):
+		var down := InputEventMouseButton.new()
+		down.button_index = btn_idx as MouseButton
+		down.factor = eff_factor
+		down.position = pos
+		down.global_position = pos
+		down.pressed = true
+		_dispatch_input(down)
+		var up := InputEventMouseButton.new()
+		up.button_index = btn_idx as MouseButton
+		up.factor = eff_factor
+		up.position = pos
+		up.global_position = pos
+		up.pressed = false
+		_dispatch_input(up)
+	return ""
+
+
+func _map_joy_button(raw_btn: Variant) -> int:
+	if typeof(raw_btn) == TYPE_INT or typeof(raw_btn) == TYPE_FLOAT:
+		var n := int(raw_btn)
+		if n >= 0 and n < JOY_BUTTON_MAX:
+			return n
+		return -1
+	match str(raw_btn).strip_edges().to_lower():
+		"a":
+			return JOY_BUTTON_A
+		"b":
+			return JOY_BUTTON_B
+		"x":
+			return JOY_BUTTON_X
+		"y":
+			return JOY_BUTTON_Y
+		"back":
+			return JOY_BUTTON_BACK
+		"guide":
+			return JOY_BUTTON_GUIDE
+		"start":
+			return JOY_BUTTON_START
+		"left_stick":
+			return JOY_BUTTON_LEFT_STICK
+		"right_stick":
+			return JOY_BUTTON_RIGHT_STICK
+		"left_shoulder":
+			return JOY_BUTTON_LEFT_SHOULDER
+		"right_shoulder":
+			return JOY_BUTTON_RIGHT_SHOULDER
+		"dpad_up":
+			return JOY_BUTTON_DPAD_UP
+		"dpad_down":
+			return JOY_BUTTON_DPAD_DOWN
+		"dpad_left":
+			return JOY_BUTTON_DPAD_LEFT
+		"dpad_right":
+			return JOY_BUTTON_DPAD_RIGHT
+		"misc1":
+			return JOY_BUTTON_MISC1
+		"paddle1":
+			return JOY_BUTTON_PADDLE1
+		"paddle2":
+			return JOY_BUTTON_PADDLE2
+		"paddle3":
+			return JOY_BUTTON_PADDLE3
+		"paddle4":
+			return JOY_BUTTON_PADDLE4
+		"touchpad":
+			return JOY_BUTTON_TOUCHPAD
+		_:
+			return -1
+
+
+func _map_joy_axis(raw_axis: Variant) -> int:
+	if typeof(raw_axis) == TYPE_INT or typeof(raw_axis) == TYPE_FLOAT:
+		var n := int(raw_axis)
+		if n >= 0 and n < JOY_AXIS_MAX:
+			return n
+		return -1
+	match str(raw_axis).strip_edges().to_lower():
+		"left_x":
+			return JOY_AXIS_LEFT_X
+		"left_y":
+			return JOY_AXIS_LEFT_Y
+		"right_x":
+			return JOY_AXIS_RIGHT_X
+		"right_y":
+			return JOY_AXIS_RIGHT_Y
+		"trigger_left":
+			return JOY_AXIS_TRIGGER_LEFT
+		"trigger_right":
+			return JOY_AXIS_TRIGGER_RIGHT
+		_:
+			return -1
+
+
+func _emit_joypad_button(btn_idx: int, device: int, pressed: bool) -> void:
+	var ev := InputEventJoypadButton.new()
+	ev.device = device
+	ev.button_index = btn_idx as JoyButton
+	ev.pressed = pressed
+	ev.pressure = 1.0 if pressed else 0.0
+	_dispatch_input(ev)
+
+
+func _emit_joypad_axis(axis_idx: int, device: int, val: float) -> void:
+	var ev := InputEventJoypadMotion.new()
+	ev.device = device
+	ev.axis = axis_idx as JoyAxis
+	ev.axis_value = val
 	_dispatch_input(ev)
 
 
@@ -489,6 +650,10 @@ func _release_list(items: Array) -> void:
 				_emit_mouse_button(int(item["button"]), rpos, false)
 			"action":
 				_emit_action(StringName(str(item["name"])), false)
+			"joypad_button":
+				_emit_joypad_button(int(item["button"]), int(item.get("device", 0)), false)
+			"joypad_axis":
+				_emit_joypad_axis(int(item["axis"]), int(item.get("device", 0)), 0.0)
 
 
 func _dispatch_action_spec(act: Dictionary, tap_releases: Array, hold_releases: Array) -> String:
@@ -524,6 +689,38 @@ func _dispatch_action_spec(act: Dictionary, tap_releases: Array, hold_releases: 
 			var pos_dict: Dictionary = act.get("position", {})
 			var pos := Vector2(float(pos_dict.get("x", 0.0)), float(pos_dict.get("y", 0.0)))
 			_emit_mouse_motion(pos)
+		"scroll":
+			var pos_dict: Dictionary = act.get("position", {})
+			var pos := Vector2(float(pos_dict.get("x", 0.0)), float(pos_dict.get("y", 0.0)))
+			var dir := str(act.get("direction", "down"))
+			var steps := int(act.get("steps", 1))
+			var factor := float(act.get("factor", 1.0))
+			return _emit_mouse_wheel(dir, pos, steps, factor)
+		"joypad_button":
+			var btn_idx := _map_joy_button(act.get("button", -1))
+			if btn_idx < 0:
+				return "Unknown joypad button: " + str(act.get("button", ""))
+			var dev := int(act.get("device", 0))
+			var st := str(act.get("state", "tap"))
+			if st == "release":
+				_emit_joypad_button(btn_idx, dev, false)
+			elif st == "press":
+				_emit_joypad_button(btn_idx, dev, true)
+			elif st == "hold":
+				_emit_joypad_button(btn_idx, dev, true)
+				hold_releases.append({"kind": "joypad_button", "button": btn_idx, "device": dev})
+			else:
+				_emit_joypad_button(btn_idx, dev, true)
+				tap_releases.append({"kind": "joypad_button", "button": btn_idx, "device": dev, "hold_ticks": 1})
+		"joypad_axis":
+			var axis_idx := _map_joy_axis(act.get("axis", -1))
+			if axis_idx < 0:
+				return "Unknown joypad axis: " + str(act.get("axis", ""))
+			var dev := int(act.get("device", 0))
+			var val := clampf(float(act.get("value", 0.0)), -1.0, 1.0)
+			_emit_joypad_axis(axis_idx, dev, val)
+			if bool(act.get("hold", false)):
+				hold_releases.append({"kind": "joypad_axis", "axis": axis_idx, "device": dev})
 		"action":
 			var action_name := str(act.get("name", ""))
 			if not InputMap.has_action(StringName(action_name)):
@@ -600,7 +797,6 @@ func _compile_eval_runner(code: String, wrap_expr_fallback: bool = false) -> Dic
 
 
 func _check_until(until_cfg: Dictionary, until_runner: Variant, base_error_seq: int) -> String:
-	# shortcut: until.onNewError requires Godot >= 4.5 Logger, tail stderr in pilot if 4.0-4.4 onNewError is needed.
 	if bool(until_cfg.get("onNewError", false)) and _error_seq > base_error_seq:
 		return "until_error"
 	var ui_target := str(until_cfg.get("uiNodeVisible", ""))
@@ -616,7 +812,15 @@ func _check_until(until_cfg: Dictionary, until_runner: Variant, base_error_seq: 
 
 
 func _capture_viewport_image(max_width: int = 0) -> Image:
-	var img := get_viewport().get_texture().get_image()
+	var vp := get_viewport()
+	if vp == null:
+		return null
+	var tex := vp.get_texture()
+	if tex == null:
+		return null
+	var img := tex.get_image()
+	if img == null:
+		return null
 	if max_width > 0 and img.get_width() > max_width:
 		var new_h := maxi(1, int(round(float(img.get_height()) * (float(max_width) / float(img.get_width())))))
 		img.resize(max_width, new_h, Image.INTERPOLATE_BILINEAR)
@@ -666,6 +870,7 @@ func _step_one_frame(tap_releases: Array, has_until: bool, until_cfg: Dictionary
 		if not ready.is_empty():
 			_release_list(ready)
 	_drain_logger()
+	_poll_socket()
 	if has_until:
 		return _check_until(until_cfg, until_runner, base_error_seq)
 	return ""
@@ -713,7 +918,8 @@ func _cmd_step(payload: Dictionary) -> Dictionary:
 				_freeze_world()
 			return {"ok": false, "error": "Each action must be an object"}
 		var act: Dictionary = raw_act
-		if str(act.get("type", "")) == "wait":
+		var act_type := str(act.get("type", ""))
+		if act_type == "wait" or act_type == "drag":
 			action_segments.append(act)
 			action_segments.append([])
 		else:
@@ -739,23 +945,55 @@ func _cmd_step(payload: Dictionary) -> Dictionary:
 						_freeze_world()
 					return {"ok": false, "error": act_err}
 		elif typeof(seg) == TYPE_DICTIONARY:
-			var wait_frames := int(seg.get("frames", 0))
-			var wait_ms := float(seg.get("durationMs", 0.0))
-			if wait_frames > 0:
-				for _i in range(wait_frames):
+			var seg_type := str(seg.get("type", ""))
+			if seg_type == "drag":
+				var from_d: Variant = seg.get("from", null)
+				var to_d: Variant = seg.get("to", null)
+				if typeof(from_d) != TYPE_DICTIONARY or typeof(to_d) != TYPE_DICTIONARY:
+					_release_list(tap_releases)
+					_release_list(hold_releases)
+					Engine.time_scale = prev_time_scale
+					if freeze_after:
+						_freeze_world()
+					return {"ok": false, "error": "drag requires 'from' and 'to' point objects"}
+				var fd: Dictionary = from_d
+				var td: Dictionary = to_d
+				var from_pos := Vector2(float(fd.get("x", 0.0)), float(fd.get("y", 0.0)))
+				var to_pos := Vector2(float(td.get("x", 0.0)), float(td.get("y", 0.0)))
+				var drag_btn := _map_mouse_button(seg.get("button", "left"))
+				var drag_mask := _mouse_button_to_mask(drag_btn)
+				var drag_steps := clampi(int(seg.get("steps", 6)), 1, 60)
+				_emit_mouse_motion(from_pos)
+				_emit_mouse_button(drag_btn, from_pos, true)
+				for i in range(1, drag_steps + 1):
+					var p := from_pos.lerp(to_pos, float(i) / float(drag_steps))
+					_emit_mouse_motion(p, drag_mask)
 					var trig := await _step_one_frame(tap_releases, has_until, until_cfg, until_runner, base_error_seq)
 					frames_advanced += 1
 					if not trig.is_empty():
 						stopped_by = trig
 						break
-			elif wait_ms > 0.0:
-				var wait_end := Time.get_ticks_msec() + int(wait_ms)
-				while Time.get_ticks_msec() < wait_end:
-					var trig := await _step_one_frame(tap_releases, has_until, until_cfg, until_runner, base_error_seq)
-					frames_advanced += 1
-					if not trig.is_empty():
-						stopped_by = trig
-						break
+				# Always release the dragged mouse button even if an until trigger fired mid-drag.
+				_emit_mouse_motion(to_pos, drag_mask)
+				_emit_mouse_button(drag_btn, to_pos, false)
+			else:
+				var wait_frames := int(seg.get("frames", 0))
+				var wait_ms := float(seg.get("durationMs", 0.0))
+				if wait_frames > 0:
+					for _i in range(wait_frames):
+						var trig := await _step_one_frame(tap_releases, has_until, until_cfg, until_runner, base_error_seq)
+						frames_advanced += 1
+						if not trig.is_empty():
+							stopped_by = trig
+							break
+				elif wait_ms > 0.0:
+					var wait_end := Time.get_ticks_msec() + int(wait_ms)
+					while Time.get_ticks_msec() < wait_end:
+						var trig := await _step_one_frame(tap_releases, has_until, until_cfg, until_runner, base_error_seq)
+						frames_advanced += 1
+						if not trig.is_empty():
+							stopped_by = trig
+							break
 		if stopped_by != "completed":
 			break
 
@@ -796,7 +1034,9 @@ func _cmd_step(payload: Dictionary) -> Dictionary:
 					should_sample = (loop_idx % 2 == 0)
 				if should_sample:
 					await RenderingServer.frame_post_draw
-					samples.append(_capture_viewport_image())
+					var sample_img := _capture_viewport_image()
+					if sample_img != null:
+						samples.append(sample_img)
 
 			if not trig.is_empty():
 				stopped_by = trig
@@ -825,12 +1065,18 @@ func _cmd_step(payload: Dictionary) -> Dictionary:
 	if capture_mode == "final":
 		await RenderingServer.frame_post_draw
 		var img := _capture_viewport_image()
+		if img == null:
+			_drain_logger()
+			return {"ok": false, "error": "Viewport texture unavailable (cannot capture PNG in --headless mode; pass capture='none' or run under xvfb-run)"}
 		out["imageBase64"] = Marshalls.raw_to_base64(img.save_png_to_buffer())
 		out["width"] = img.get_width()
 		out["height"] = img.get_height()
 	elif capture_mode == "filmstrip":
 		await RenderingServer.frame_post_draw
 		var final_img := _capture_viewport_image()
+		if final_img == null:
+			_drain_logger()
+			return {"ok": false, "error": "Viewport texture unavailable (cannot capture filmstrip in --headless mode; pass capture='none' or run under xvfb-run)"}
 		if samples.size() < filmstrip_count:
 			samples.append(final_img)
 		elif not samples.is_empty():
@@ -848,6 +1094,8 @@ func _cmd_screenshot(payload: Dictionary) -> Dictionary:
 	await RenderingServer.frame_post_draw
 	var max_width := int(payload.get("maxWidth", 0)) if payload.has("maxWidth") and payload["maxWidth"] != null else 0
 	var img := _capture_viewport_image(max_width)
+	if img == null:
+		return {"error": "Viewport texture unavailable (cannot capture PNG in --headless mode; run under xvfb-run or with a display)"}
 	return {
 		"base64": Marshalls.raw_to_base64(img.save_png_to_buffer()),
 		"width": img.get_width(),
@@ -928,6 +1176,319 @@ func _collect_controls(node: Node, base: Node, screen_xform: Transform2D, out: A
 		_collect_controls(ch, base, screen_xform, out)
 
 
+func _vec2_from_dict(raw: Variant) -> Vector2:
+	if typeof(raw) == TYPE_DICTIONARY:
+		var d: Dictionary = raw
+		return Vector2(float(d.get("x", 0.0)), float(d.get("y", 0.0)))
+	return Vector2.ZERO
+
+
+func _vec3_from_dict(raw: Variant) -> Vector3:
+	if typeof(raw) == TYPE_DICTIONARY:
+		var d: Dictionary = raw
+		return Vector3(float(d.get("x", 0.0)), float(d.get("y", 0.0)), float(d.get("z", 0.0)))
+	return Vector3.ZERO
+
+
+func _transform_aabb(xform: Transform3D, box: AABB) -> AABB:
+	var p := box.position
+	var s := box.size
+	var corners := [
+		xform * p,
+		xform * (p + Vector3(s.x, 0.0, 0.0)),
+		xform * (p + Vector3(0.0, s.y, 0.0)),
+		xform * (p + Vector3(0.0, 0.0, s.z)),
+		xform * (p + Vector3(s.x, s.y, 0.0)),
+		xform * (p + Vector3(s.x, 0.0, s.z)),
+		xform * (p + Vector3(0.0, s.y, s.z)),
+		xform * (p + s),
+	]
+	var min_v: Vector3 = corners[0]
+	var max_v: Vector3 = corners[0]
+	for i in range(1, corners.size()):
+		var c: Vector3 = corners[i]
+		min_v = Vector3(minf(min_v.x, c.x), minf(min_v.y, c.y), minf(min_v.z, c.z))
+		max_v = Vector3(maxf(max_v.x, c.x), maxf(max_v.y, c.y), maxf(max_v.z, c.z))
+	return AABB(min_v, max_v - min_v)
+
+
+func _rect_from_points(points: Array) -> Rect2:
+	var first: Vector2 = points[0]
+	var min_x := first.x
+	var max_x := first.x
+	var min_y := first.y
+	var max_y := first.y
+	for i in range(1, points.size()):
+		var p: Vector2 = points[i]
+		min_x = minf(min_x, p.x)
+		max_x = maxf(max_x, p.x)
+		min_y = minf(min_y, p.y)
+		max_y = maxf(max_y, p.y)
+	return Rect2(min_x, min_y, max_x - min_x, max_y - min_y)
+
+
+func _collect_spatial(node: Node, base: Node, screen_xform: Transform2D, screen_rect: Rect2, cam3d: Camera3D, out: Array) -> void:
+	if node == self:
+		return
+	if node is Node3D and not (node is Control):
+		var n3 := node as Node3D
+		var local_box := AABB(Vector3.ZERO, Vector3.ZERO)
+		var has_box := false
+		if n3 is VisualInstance3D:
+			local_box = (n3 as VisualInstance3D).get_aabb()
+			has_box = true
+		elif n3 is CollisionShape3D:
+			var col_sh := (n3 as CollisionShape3D).shape
+			if col_sh != null:
+				var dbg := col_sh.get_debug_mesh()
+				if dbg != null:
+					local_box = dbg.get_aabb()
+					has_box = true
+		var world_box := _transform_aabb(n3.global_transform, local_box) if has_box else AABB(n3.global_position, Vector3.ZERO)
+		var in_frustum := false
+		var proj_rect: Variant = null
+		var proj_center: Variant = null
+		if cam3d != null:
+			var center_3d := world_box.position + world_box.size * 0.5
+			var sample_pts: Array = [center_3d]
+			if world_box.size != Vector3.ZERO:
+				var bp := world_box.position
+				var bs := world_box.size
+				sample_pts.append(bp)
+				sample_pts.append(bp + Vector3(bs.x, 0.0, 0.0))
+				sample_pts.append(bp + Vector3(0.0, bs.y, 0.0))
+				sample_pts.append(bp + Vector3(0.0, 0.0, bs.z))
+				sample_pts.append(bp + Vector3(bs.x, bs.y, 0.0))
+				sample_pts.append(bp + Vector3(bs.x, 0.0, bs.z))
+				sample_pts.append(bp + Vector3(0.0, bs.y, bs.z))
+				sample_pts.append(bp + bs)
+			var screen_pts: Array = []
+			for pt in sample_pts:
+				var v3: Vector3 = pt
+				if cam3d.is_position_in_frustum(v3):
+					in_frustum = true
+				if not cam3d.is_position_behind(v3):
+					screen_pts.append(screen_xform * cam3d.unproject_position(v3))
+			if not screen_pts.is_empty():
+				var sr := _rect_from_points(screen_pts)
+				if sr.intersects(screen_rect, true):
+					in_frustum = true
+				proj_rect = {"x": sr.position.x, "y": sr.position.y, "w": sr.size.x, "h": sr.size.y}
+				var sc := sr.position + sr.size * 0.5
+				proj_center = {"x": sc.x, "y": sc.y}
+		var gp := n3.global_position
+		var entry := {
+			"name": str(n3.name),
+			"type": n3.get_class(),
+			"path": _rel_path(base, n3),
+			"dimension": "3d",
+			"visible": n3.is_visible_in_tree(),
+			"inCameraFrustum": in_frustum,
+			"position": {"x": gp.x, "y": gp.y, "z": gp.z},
+		}
+		if world_box.size != Vector3.ZERO:
+			entry["worldBounds"] = {
+				"min": {"x": world_box.position.x, "y": world_box.position.y, "z": world_box.position.z},
+				"max": {"x": world_box.end.x, "y": world_box.end.y, "z": world_box.end.z},
+			}
+		if proj_rect != null:
+			entry["screenRect"] = proj_rect
+		if proj_center != null:
+			entry["screenCenter"] = proj_center
+		out.append(entry)
+	elif node is Node2D and not (node is Control):
+		var n2 := node as Node2D
+		var local_rect := Rect2(Vector2.ZERO, Vector2.ZERO)
+		if n2 is Sprite2D:
+			local_rect = (n2 as Sprite2D).get_rect()
+		elif n2 is CollisionShape2D:
+			var s2 := (n2 as CollisionShape2D).shape
+			if s2 != null:
+				local_rect = s2.get_rect()
+		var xform2 := screen_xform * n2.get_global_transform_with_canvas()
+		var c0 := xform2 * local_rect.position
+		var c1 := xform2 * (local_rect.position + Vector2(local_rect.size.x, 0.0))
+		var c2 := xform2 * (local_rect.position + Vector2(0.0, local_rect.size.y))
+		var c3 := xform2 * local_rect.end
+		var sr2 := _rect_from_points([c0, c1, c2, c3])
+		var sc2 := sr2.position + sr2.size * 0.5
+		var gp2 := n2.global_position
+		var in_view := sr2.intersects(screen_rect, true) or screen_rect.has_point(sc2)
+		out.append({
+			"name": str(n2.name),
+			"type": n2.get_class(),
+			"path": _rel_path(base, n2),
+			"dimension": "2d",
+			"visible": n2.is_visible_in_tree(),
+			"inCameraFrustum": in_view,
+			"position": {"x": gp2.x, "y": gp2.y},
+			"screenRect": {"x": sr2.position.x, "y": sr2.position.y, "w": sr2.size.x, "h": sr2.size.y},
+			"screenCenter": {"x": sc2.x, "y": sc2.y},
+		})
+	for ch in node.get_children():
+		_collect_spatial(ch, base, screen_xform, screen_rect, cam3d, out)
+
+
+func _collider_summary(collider: Variant, base: Node) -> Dictionary:
+	if collider == null or not (collider is Node):
+		return {"name": str(collider), "type": "Object", "path": ""}
+	var cn := collider as Node
+	return {"name": str(cn.name), "type": cn.get_class(), "path": _rel_path(base, cn)}
+
+
+func _run_raycasts(queries: Array, base: Node) -> Array:
+	var results: Array = []
+	var count := mini(queries.size(), 16)
+	var vp := get_viewport()
+	for i in range(count):
+		if typeof(queries[i]) != TYPE_DICTIONARY:
+			results.append({"hit": false, "error": "Raycast query must be an object"})
+			continue
+		var q: Dictionary = queries[i]
+		var dim := str(q.get("dimension", "3d")).to_lower()
+		var excl: Array[RID] = []
+		if q.has("excludePaths") and typeof(q["excludePaths"]) == TYPE_ARRAY:
+			for ep in (q["excludePaths"] as Array):
+				var en := base.get_node_or_null(NodePath(str(ep)))
+				if en == null:
+					en = get_tree().root.get_node_or_null(NodePath(str(ep)))
+				if en is CollisionObject3D:
+					excl.append((en as CollisionObject3D).get_rid())
+				elif en is CollisionObject2D:
+					excl.append((en as CollisionObject2D).get_rid())
+		if dim == "2d":
+			if vp == null or vp.world_2d == null:
+				results.append({"hit": false, "error": "No 2D world available"})
+				continue
+			var qp2 := PhysicsRayQueryParameters2D.create(_vec2_from_dict(q.get("from", {})), _vec2_from_dict(q.get("to", {})))
+			if q.has("collisionMask") and q["collisionMask"] != null:
+				qp2.collision_mask = int(q["collisionMask"])
+			if q.has("collideWithAreas") and q["collideWithAreas"] != null:
+				qp2.collide_with_areas = bool(q["collideWithAreas"])
+			if q.has("collideWithBodies") and q["collideWithBodies"] != null:
+				qp2.collide_with_bodies = bool(q["collideWithBodies"])
+			if not excl.is_empty():
+				qp2.exclude = excl
+			var hit2 := vp.world_2d.direct_space_state.intersect_ray(qp2)
+			if hit2.is_empty():
+				results.append({"hit": false})
+			else:
+				var hp2: Vector2 = hit2.get("position", Vector2.ZERO)
+				var hn2: Vector2 = hit2.get("normal", Vector2.ZERO)
+				results.append({
+					"hit": true,
+					"position": {"x": hp2.x, "y": hp2.y},
+					"normal": {"x": hn2.x, "y": hn2.y},
+					"collider": _collider_summary(hit2.get("collider"), base),
+				})
+		else:
+			if vp == null or vp.world_3d == null:
+				results.append({"hit": false, "error": "No 3D world available"})
+				continue
+			var qp3 := PhysicsRayQueryParameters3D.create(_vec3_from_dict(q.get("from", {})), _vec3_from_dict(q.get("to", {})))
+			if q.has("collisionMask") and q["collisionMask"] != null:
+				qp3.collision_mask = int(q["collisionMask"])
+			if q.has("collideWithAreas") and q["collideWithAreas"] != null:
+				qp3.collide_with_areas = bool(q["collideWithAreas"])
+			if q.has("collideWithBodies") and q["collideWithBodies"] != null:
+				qp3.collide_with_bodies = bool(q["collideWithBodies"])
+			if not excl.is_empty():
+				qp3.exclude = excl
+			var hit3 := vp.world_3d.direct_space_state.intersect_ray(qp3)
+			if hit3.is_empty():
+				results.append({"hit": false})
+			else:
+				var hp3: Vector3 = hit3.get("position", Vector3.ZERO)
+				var hn3: Vector3 = hit3.get("normal", Vector3.ZERO)
+				results.append({
+					"hit": true,
+					"position": {"x": hp3.x, "y": hp3.y, "z": hp3.z},
+					"normal": {"x": hn3.x, "y": hn3.y, "z": hn3.z},
+					"collider": _collider_summary(hit3.get("collider"), base),
+				})
+	return results
+
+
+func _run_overlaps(queries: Array, base: Node) -> Array:
+	var results: Array = []
+	var count := mini(queries.size(), 16)
+	var vp := get_viewport()
+	for i in range(count):
+		if typeof(queries[i]) != TYPE_DICTIONARY:
+			results.append({"count": 0, "hits": [], "error": "Overlap query must be an object"})
+			continue
+		var q: Dictionary = queries[i]
+		var dim := str(q.get("dimension", "3d")).to_lower()
+		var radius := float(q.get("radius", 0.0)) if q.has("radius") and q["radius"] != null else 0.0
+		var max_res := clampi(int(q.get("maxResults", 16)), 1, 64)
+		var raw_hits: Array = []
+		if dim == "2d":
+			if vp == null or vp.world_2d == null:
+				results.append({"count": 0, "hits": [], "error": "No 2D world available"})
+				continue
+			var pos2 := _vec2_from_dict(q.get("position", {}))
+			if radius > 0.0:
+				var sq2 := PhysicsShapeQueryParameters2D.new()
+				var circ := CircleShape2D.new()
+				circ.radius = radius
+				sq2.shape = circ
+				sq2.transform = Transform2D(0.0, pos2)
+				if q.has("collisionMask") and q["collisionMask"] != null:
+					sq2.collision_mask = int(q["collisionMask"])
+				if q.has("collideWithAreas") and q["collideWithAreas"] != null:
+					sq2.collide_with_areas = bool(q["collideWithAreas"])
+				if q.has("collideWithBodies") and q["collideWithBodies"] != null:
+					sq2.collide_with_bodies = bool(q["collideWithBodies"])
+				raw_hits = vp.world_2d.direct_space_state.intersect_shape(sq2, max_res)
+			else:
+				var pq2 := PhysicsPointQueryParameters2D.new()
+				pq2.position = pos2
+				if q.has("collisionMask") and q["collisionMask"] != null:
+					pq2.collision_mask = int(q["collisionMask"])
+				if q.has("collideWithAreas") and q["collideWithAreas"] != null:
+					pq2.collide_with_areas = bool(q["collideWithAreas"])
+				if q.has("collideWithBodies") and q["collideWithBodies"] != null:
+					pq2.collide_with_bodies = bool(q["collideWithBodies"])
+				raw_hits = vp.world_2d.direct_space_state.intersect_point(pq2, max_res)
+		else:
+			if vp == null or vp.world_3d == null:
+				results.append({"count": 0, "hits": [], "error": "No 3D world available"})
+				continue
+			var pos3 := _vec3_from_dict(q.get("position", {}))
+			if radius > 0.0:
+				var sq3 := PhysicsShapeQueryParameters3D.new()
+				var sph := SphereShape3D.new()
+				sph.radius = radius
+				sq3.shape = sph
+				sq3.transform = Transform3D(Basis.IDENTITY, pos3)
+				if q.has("collisionMask") and q["collisionMask"] != null:
+					sq3.collision_mask = int(q["collisionMask"])
+				if q.has("collideWithAreas") and q["collideWithAreas"] != null:
+					sq3.collide_with_areas = bool(q["collideWithAreas"])
+				if q.has("collideWithBodies") and q["collideWithBodies"] != null:
+					sq3.collide_with_bodies = bool(q["collideWithBodies"])
+				raw_hits = vp.world_3d.direct_space_state.intersect_shape(sq3, max_res)
+			else:
+				var pq3 := PhysicsPointQueryParameters3D.new()
+				pq3.position = pos3
+				if q.has("collisionMask") and q["collisionMask"] != null:
+					pq3.collision_mask = int(q["collisionMask"])
+				if q.has("collideWithAreas") and q["collideWithAreas"] != null:
+					pq3.collide_with_areas = bool(q["collideWithAreas"])
+				if q.has("collideWithBodies") and q["collideWithBodies"] != null:
+					pq3.collide_with_bodies = bool(q["collideWithBodies"])
+				raw_hits = vp.world_3d.direct_space_state.intersect_point(pq3, max_res)
+		var hits_out: Array = []
+		for h in raw_hits:
+			var hd: Dictionary = h
+			var entry := {"collider": _collider_summary(hd.get("collider"), base)}
+			if hd.has("shape"):
+				entry["shape"] = int(hd["shape"])
+			hits_out.append(entry)
+		results.append({"count": hits_out.size(), "hits": hits_out})
+	return results
+
+
 func _cmd_inspect(payload: Dictionary) -> Dictionary:
 	var cs := get_tree().current_scene
 	var base: Node = cs if (cs != null and is_instance_valid(cs)) else get_tree().root
@@ -962,6 +1523,30 @@ func _cmd_inspect(payload: Dictionary) -> Dictionary:
 		var controls: Array = []
 		_collect_controls(base, base, get_viewport().get_screen_transform(), controls)
 		out["controls"] = controls
+
+	if bool(payload.get("includeSpatial", false)):
+		var spatial: Array = []
+		var vp := get_viewport()
+		var sx := vp.get_screen_transform()
+		var srect := Rect2(Vector2.ZERO, Vector2(win_size))
+		if srect.size == Vector2.ZERO:
+			srect = vp.get_visible_rect()
+		_collect_spatial(base, base, sx, srect, vp.get_camera_3d(), spatial)
+		out["spatial"] = spatial
+
+	if payload.has("raycasts") or payload.has("overlaps"):
+		# PROCESS_MODE_DISABLED detaches CollisionObject2D/3D bodies from their physics space;
+		# synchronously restoring process_mode while PhysicsServer2D/3D stay inactive re-attaches
+		# bodies for direct_space_state queries without advancing ticks or running scripts.
+		var restore_disabled := _is_frozen and _frozen_scene != null and is_instance_valid(_frozen_scene)
+		if restore_disabled:
+			_frozen_scene.process_mode = _saved_scene_process_mode
+		if payload.has("raycasts") and typeof(payload["raycasts"]) == TYPE_ARRAY:
+			out["raycastResults"] = _run_raycasts(payload["raycasts"] as Array, base)
+		if payload.has("overlaps") and typeof(payload["overlaps"]) == TYPE_ARRAY:
+			out["overlapResults"] = _run_overlaps(payload["overlaps"] as Array, base)
+		if restore_disabled and is_instance_valid(_frozen_scene):
+			_frozen_scene.process_mode = Node.PROCESS_MODE_DISABLED
 
 	if include_perf:
 		out["performance"] = {

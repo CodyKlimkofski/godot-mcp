@@ -98,6 +98,71 @@ export async function buildGodotEnv(
   return { env, tempHome };
 }
 
+export function findXvfbRun(env: NodeJS.ProcessEnv = process.env): string | null {
+  const pathVal = env.PATH ?? "";
+  for (const rawDir of pathVal.split(path.delimiter)) {
+    const dir = rawDir.trim();
+    if (!dir) continue;
+    const candidate = path.join(dir, "xvfb-run");
+    try {
+      fsSync.accessSync(candidate, fsSync.constants.X_OK);
+      const st = fsSync.statSync(candidate);
+      if (st.isFile()) return candidate;
+    } catch {
+      // keep searching PATH
+    }
+  }
+  return null;
+}
+
+export interface GameLaunchCommand {
+  command: string;
+  args: string[];
+  displayMode: "native" | "xvfb" | "headless";
+  detached: boolean;
+}
+
+export function resolveGameLaunchCommand(
+  godotPath: string,
+  godotArgs: string[],
+  opts: {
+    platform?: NodeJS.Platform;
+    env?: NodeJS.ProcessEnv;
+    headless?: boolean;
+    resolution?: { width: number; height: number };
+    xvfbPath?: string | null;
+  } = {},
+): GameLaunchCommand {
+  const platform = opts.platform ?? process.platform;
+  const env = opts.env ?? process.env;
+
+  if (opts.headless) {
+    const hasHeadless = godotArgs.includes("--headless");
+    const args = godotArgs.filter((a) => a !== "--windowed");
+    if (!hasHeadless) args.unshift("--headless");
+    return { command: godotPath, args, displayMode: "headless", detached: false };
+  }
+
+  if (platform === "linux" && !env.DISPLAY && !env.WAYLAND_DISPLAY) {
+    const xvfb = opts.xvfbPath !== undefined ? opts.xvfbPath : findXvfbRun(env);
+    if (!xvfb) {
+      throw new Error(
+        "No DISPLAY or WAYLAND_DISPLAY found on Linux and xvfb-run is not installed. Install xvfb (e.g. `apt-get install xvfb`), set DISPLAY, or pass headless: true (with capture: \"none\").",
+      );
+    }
+    const w = Math.max(1280, opts.resolution?.width ?? 1280);
+    const h = Math.max(720, opts.resolution?.height ?? 720);
+    return {
+      command: xvfb,
+      args: ["-a", "-s", `-screen 0 ${w}x${h}x24`, godotPath, ...godotArgs],
+      displayMode: "xvfb",
+      detached: true,
+    };
+  }
+
+  return { command: godotPath, args: godotArgs, displayMode: "native", detached: false };
+}
+
 export function resolveGdscriptAssetPath(filename: string): string {
   const candidates = [
     path.resolve(MODULE_DIR, "gdscript", filename),

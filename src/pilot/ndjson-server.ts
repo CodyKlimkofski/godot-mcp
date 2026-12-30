@@ -78,6 +78,18 @@ export class NdjsonBridgeServer {
     });
   }
 
+  notify(event: string, payload?: Record<string, unknown>): boolean {
+    const socket = this.activeSocket;
+    if (this.closed || !socket || socket.destroyed || !socket.writable) {
+      return false;
+    }
+    const frame =
+      JSON.stringify(
+        payload !== undefined ? { type: "event", event, payload } : { type: "event", event },
+      ) + "\n";
+    return socket.write(frame);
+  }
+
   request<T = unknown>(
     cmd: string,
     payload?: Record<string, unknown>,
